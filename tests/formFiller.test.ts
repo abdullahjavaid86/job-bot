@@ -82,7 +82,7 @@ describe("form filler against a real page", () => {
       fieldActions: [
         { fieldId: id("First name *"), action: "fill", value: "Ada" },
         { fieldId: id("Email"), action: "fill", value: "ada@example.com" },
-        { fieldId: id("Cover letter"), action: "fill", value: "Dear team," },
+        { fieldId: id("Cover letter"), action: "fill_cover_letter", value: "" },
         { fieldId: id("How did you hear about us?"), action: "select", value: "Job board" },
         { fieldId: id("Are you authorized to work in the US?"), action: "select", value: "No" },
         { fieldId: id("I agree to the privacy policy"), action: "check", value: "" },
@@ -94,14 +94,19 @@ describe("form filler against a real page", () => {
       unanswered: [],
       note: "",
     };
+    let letterCalls = 0;
     const problems = await executeActions(page, plan, inv, {
       cvPath: path.join(dir, "cv.pdf"),
-      coverLetterPath: null,
+      coverLetter: async () => {
+        letterCalls++;
+        return { path: "unused", text: "Hi team,\n\nThanks,\nAda" };
+      },
     });
+    expect(letterCalls).toBe(1);
     expect(problems).toEqual([]);
     expect(await page.inputValue("#first")).toBe("Ada");
     expect(await page.inputValue("#email")).toBe("ada@example.com");
-    expect(await page.inputValue("#cl")).toBe("Dear team,");
+    expect(await page.inputValue("#cl")).toBe("Hi team,\n\nThanks,\nAda");
     expect(await page.inputValue("#source")).toBe("jb");
     expect(await page.isChecked("input[name=auth][value=no]")).toBe(true);
     expect(await page.isChecked("input[name=privacy]")).toBe(true);
@@ -130,7 +135,10 @@ describe("form filler against a real page", () => {
         note: "",
       },
       inv,
-      { cvPath: "x", coverLetterPath: null },
+      {
+        cvPath: "x",
+        coverLetter: () => Promise.reject(new Error("no cover letter field, so never called")),
+      },
     );
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/could not select "How did you hear about us\?"/);

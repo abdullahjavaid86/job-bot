@@ -4,8 +4,9 @@ import type { Page } from "playwright";
 import { newPage } from "../browser.ts";
 import type { LLM } from "../llm/types.ts";
 import { log } from "../log.ts";
-import type { ApplicationRecord, Criteria, Job, Profile } from "../types.ts";
-import { writeCoverLetter } from "./coverLetter.ts";
+import { ask as terminalAsk } from "../prompt.ts";
+import type { ApplicationRecord, ApplicationStatus, Criteria, Job, Profile } from "../types.ts";
+import { ensureCoverLetter, slug } from "./coverLetter.ts";
 import { SUCCESS_RE, clickButton, executeActions, inventory, planStep } from "./formFiller.ts";
 
 export interface ApplyOptions {
@@ -15,19 +16,18 @@ export interface ApplyOptions {
   cvPath: string;
   /** Submit without stopping for review. */
   auto: boolean;
+  /**
+   * Pause and ask in the terminal at logins, bot checks, and the final submit instead of giving
+   * up on the job. Needs a visible browser and a terminal.
+   */
+  interactive: boolean;
   maxSteps?: number;
+  /** Terminal prompt; injectable for tests. */
+  ask?: (question: string) => Promise<string>;
 }
 
 const MAX_STEPS = 8;
 const now = () => new Date().toISOString();
-
-function slug(s: string): string {
-  return s
-    .replace(/[^a-z0-9]+/gi, "-")
-    .replace(/^-|-$/g, "")
-    .toLowerCase()
-    .slice(0, 60);
-}
 
 async function screenshot(page: Page, dir: string, name: string): Promise<string | null> {
   try {
@@ -47,171 +47,165 @@ export async function applyToJob(
   job: Job,
   opts: ApplyOptions,
 ): Promise<ApplicationRecord> {
-  const shotDir = path.join(opts.dataDir, "screenshots");
-  const base = {
+  const ask = opts.ask ?? terminalAsk;
+  const maxSteps = opts.maxSteps ?? MAX_STEPS;
+  let coverLetterPath: string | null = null;
+  const record = (
+    status: ApplicationStatus,
+    notes: string,
+    shot: string | null = null,
+  ): ApplicationRecord => ({
     jobId: job.id,
     method: job.source,
-    coverLetterPath: null as string | null,
-    screenshot: null as string | null,
-  };
+    status,
+    at: now(),
+    notes,
+    screenshot: shot,
+    coverLetterPath,
+  });
 
   if (job.source === "toptal") {
-    return {
-      ...base,
-      status: "needs_manual",
-      at: now(),
-      notes:
-        "Toptal jobs require membership in the Toptal network; apply via toptal.com after screening.",
-    };
+    return record(
+      "needs_manual",
+      "Toptal jobs require membership in the Toptal network; apply via toptal.com after screening.",
+    );
   }
 
-  const coverLetter = await writeCoverLetter(llm, opts.model, profile, job);
-  const clDir = path.join(opts.dataDir, "cover-letters");
-  fs.mkdirSync(clDir, { recursive: true });
-  const coverLetterPath = path.join(clDir, `${slug(job.id)}.txt`);
-  fs.writeFileSync(coverLetterPath, coverLetter);
-  base.coverLetterPath = coverLetterPath;
+  const coverLetter = async () => {
+    const cl = await ensureCoverLetter(llm, opts.model, profile, criteria, job, opts.dataDir);
+    coverLetterPath = cl.path;
+    return cl;
+  };
 
   let page = await newPage(opts.dataDir, opts.headless);
+  const shot = (name: string) =>
+    screenshot(page, path.join(opts.dataDir, "screenshots"), `${slug(job.id)}-${name}`);
   const history: string[] = [];
   const unanswered = new Set<string>();
   const problems: string[] = [];
-  try {
+
+  const walk = async (): Promise<ApplicationRecord> => {
     await page.goto(job.applyUrl ?? job.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await page.waitForTimeout(2500);
 
-    for (let step = 1; step <= (opts.maxSteps ?? MAX_STEPS); step++) {
+    let step = 1;
+    while (step <= maxSteps) {
       const inv = await inventory(page);
-      if (SUCCESS_RE.test(inv.bodyText) && step > 1) {
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-submitted`);
-        return {
-          ...base,
-          status: "applied",
-          at: now(),
-          notes: `Submitted after ${step - 1} step(s). ${problems.join("; ")}`.trim(),
-        };
-      }
-      const plan = await planStep(llm, opts.model, inv, {
-        profile,
-        criteria,
-        job,
-        coverLetter,
-        step,
-        history,
-      });
+      if (SUCCESS_RE.test(inv.bodyText) && step > 1)
+        return record(
+          "applied",
+          `Submitted after ${step - 1} step(s). ${problems.join("; ")}`.trim(),
+          await shot("submitted"),
+        );
+      const plan = await planStep(llm, opts.model, inv, { profile, criteria, job, step, history });
       log.info(`  step ${step}: ${plan.pageState} — ${plan.note}`);
       plan.unanswered.forEach((u) => unanswered.add(u));
 
-      if (plan.pageState === "submitted") {
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-submitted`);
-        return { ...base, status: "applied", at: now(), notes: plan.note };
-      }
-      if (plan.pageState === "already_applied")
-        return {
-          ...base,
-          status: "skipped",
-          at: now(),
-          notes: "Already applied according to the page.",
-        };
-      if (plan.pageState === "login_required") {
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-login`);
-        return {
-          ...base,
-          status: "login_required",
-          at: now(),
-          notes: `Login required at ${inv.url}. Sign in inside the bot's browser window, then run apply again; this job will be retried.`,
-        };
-      }
-      if (plan.pageState === "blocked") {
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-blocked`);
-        return {
-          ...base,
-          status: "needs_manual",
-          at: now(),
-          notes: `Bot check / CAPTCHA at ${inv.url}. ${plan.note}`,
-        };
-      }
-      if (plan.pageState === "not_applicable") {
-        return {
-          ...base,
-          status: "needs_manual",
-          at: now(),
-          notes: `Not a fillable application: ${plan.note} (${inv.url})`,
-        };
+      switch (plan.pageState) {
+        case "submitted":
+          return record("applied", plan.note, await shot("submitted"));
+        case "already_applied":
+          return record("skipped", "Already applied according to the page.");
+        case "not_applicable":
+          return record("needs_manual", `Not a fillable application: ${plan.note} (${inv.url})`);
+        case "login_required":
+        case "blocked": {
+          const login = plan.pageState === "login_required";
+          if (opts.interactive) {
+            await page.bringToFront();
+            const answer = await ask(
+              `  ${login ? "Sign in" : "Clear the bot check"} in the browser window, go back to the application page if it moved you, then press Enter (s to move on): `,
+            );
+            if (answer !== "s") continue;
+          }
+          return login
+            ? record(
+                "login_required",
+                `Login required at ${inv.url}. Sign in inside the bot's browser window, then run apply again; this job will be retried.`,
+                await shot("login"),
+              )
+            : record(
+                "needs_manual",
+                `Bot check / CAPTCHA at ${inv.url}. ${plan.note}`,
+                await shot("blocked"),
+              );
+        }
+        default:
+          break;
       }
 
       problems.push(
-        ...(await executeActions(page, plan, inv, { cvPath: opts.cvPath, coverLetterPath })),
+        ...(await executeActions(page, plan, inv, { cvPath: opts.cvPath, coverLetter })),
       );
       history.push(
         `step ${step}: ${plan.fieldActions.filter((a) => a.action !== "skip").length} fields, ${plan.pageState}, clicked "${inv.buttons.find((b) => b.id === plan.nextButtonId)?.text ?? "nothing"}"`,
       );
 
-      if (!plan.nextButtonId) {
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-stuck`);
-        return {
-          ...base,
-          status: "needs_manual",
-          at: now(),
-          notes: `Filled fields but found no button to continue at ${inv.url}. ${plan.note}`,
-        };
+      if (!plan.nextButtonId)
+        return record(
+          "needs_manual",
+          `Filled fields but found no button to continue at ${inv.url}. ${plan.note}`,
+          await shot("stuck"),
+        );
+
+      if (plan.nextButtonIsFinalSubmit && (unanswered.size > 0 || !opts.auto)) {
+        const reviewShot = await shot("review");
+        const open =
+          unanswered.size > 0
+            ? `${unanswered.size} required question(s) need you: ${[...unanswered].join("; ")}`
+            : "";
+        if (!opts.interactive)
+          return record(
+            "needs_manual",
+            open
+              ? `Ready to submit but ${open}`
+              : `Form filled and ready; stopped before final submit (run with --auto to submit). Left open at ${inv.url}`,
+            reviewShot,
+          );
+        await page.bringToFront();
+        if (open) log.info(`  ${open}. Answer them in the browser before submitting.`);
+        const answer = await ask(
+          `  Submit "${job.title}" at ${job.company}? [y] submit  [n] leave it open for me  [s] skip this job: `,
+        );
+        if (answer === "s") return record("skipped", "Skipped at the review prompt.", reviewShot);
+        if (answer !== "y")
+          return record(
+            "needs_manual",
+            `Left open for you at ${inv.url}.${open ? ` ${open}` : ""}`,
+            reviewShot,
+          );
       }
-      if (plan.nextButtonIsFinalSubmit) {
-        if (unanswered.size > 0) {
-          base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-review`);
-          return {
-            ...base,
-            status: "needs_manual",
-            at: now(),
-            notes: `Ready to submit but ${unanswered.size} required question(s) need you: ${[...unanswered].join("; ")}`,
-          };
-        }
-        if (!opts.auto) {
-          base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-review`);
-          return {
-            ...base,
-            status: "needs_manual",
-            at: now(),
-            notes: `Form filled and ready; stopped before final submit (run with --auto to submit). Left open at ${inv.url}`,
-          };
-        }
-      }
+
       page = await clickButton(page, plan.nextButtonId);
       await page.waitForTimeout(2000);
       if (plan.nextButtonIsFinalSubmit) {
         const text = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
-        base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-after-submit`);
-        if (SUCCESS_RE.test(text))
-          return {
-            ...base,
-            status: "applied",
-            at: now(),
-            notes: `Submitted. ${problems.join("; ")}`.trim(),
-          };
-        return {
-          ...base,
-          status: "needs_manual",
-          at: now(),
-          notes: `Clicked submit but no confirmation text detected at ${page.url()}; check the screenshot.`,
-        };
+        const afterShot = await shot("after-submit");
+        return SUCCESS_RE.test(text)
+          ? record("applied", `Submitted. ${problems.join("; ")}`.trim(), afterShot)
+          : record(
+              "needs_manual",
+              `Clicked submit but no confirmation text detected at ${page.url()}; check the screenshot.`,
+              afterShot,
+            );
       }
+      step++;
     }
-    base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-maxsteps`);
-    return {
-      ...base,
-      status: "needs_manual",
-      at: now(),
-      notes: `Stopped after ${opts.maxSteps ?? MAX_STEPS} steps without reaching submit. ${history.join(" | ")}`,
-    };
+    return record(
+      "needs_manual",
+      `Stopped after ${maxSteps} steps without reaching submit. ${history.join(" | ")}`,
+      await shot("maxsteps"),
+    );
+  };
+
+  let rec: ApplicationRecord;
+  try {
+    rec = await walk();
   } catch (err) {
-    base.screenshot = await screenshot(page, shotDir, `${slug(job.id)}-error`);
-    return {
-      ...base,
-      status: "failed",
-      at: now(),
-      notes: `Error: ${(err as Error).message.split("\n")[0]}`,
-    };
-  } finally {
-    if (opts.auto) await page.close().catch(() => null);
+    rec = record("failed", `Error: ${(err as Error).message.split("\n")[0]}`, await shot("error"));
   }
+  const leaveOpen =
+    !opts.auto && (rec.status === "needs_manual" || rec.status === "login_required");
+  if (!leaveOpen) await page.close().catch(() => null);
+  return rec;
 }

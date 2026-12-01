@@ -7,6 +7,7 @@ import { prefilter } from "./filter/prefilter.ts";
 import { createLLM } from "./llm/index.ts";
 import type { LLM } from "./llm/types.ts";
 import { log } from "./log.ts";
+import { ask } from "./prompt.ts";
 import { applyToJob } from "./apply/applier.ts";
 import { matchJobs } from "./match/matcher.ts";
 import { extractProfile, findCv, inputsHash, readInstructions } from "./profile/extract.ts";
@@ -44,7 +45,7 @@ export function loadCriteria(dataDir: string): Criteria {
     : DEFAULT_CRITERIA;
 }
 
-function loadProfile(dataDir: string): { profile: Profile; criteria: Criteria } | null {
+export function loadProfile(dataDir: string): { profile: Profile; criteria: Criteria } | null {
   const p = profilePaths(dataDir);
   if (!fs.existsSync(p.profile) || !fs.existsSync(p.criteria)) return null;
   return {
@@ -196,9 +197,11 @@ export async function apply(
     log.info("apply: nothing pending");
     return;
   }
+  const interactive = !opts.auto && !rt.config.headless && process.stdin.isTTY === true;
   log.info(
-    `apply: ${pending.length} job(s), mode=${opts.auto ? "AUTO SUBMIT" : "review (stops before submit)"}`,
+    `apply: ${pending.length} job(s), mode=${opts.auto ? "AUTO SUBMIT" : interactive ? "review (asks before each submit)" : "review (stops before submit)"}`,
   );
+  let leftOpen = 0;
   for (const job of pending) {
     log.info(`apply: ${job.title} @ ${job.company} — ${job.applyUrl ?? job.url}`);
     const rec = await applyToJob(rt.llm, profile, criteria, job, {
@@ -207,14 +210,17 @@ export async function apply(
       headless: rt.config.headless,
       cvPath,
       auto: opts.auto,
+      interactive,
     });
     rt.store.recordApplication(rec);
+    if (
+      job.source !== "toptal" &&
+      (rec.status === "needs_manual" || rec.status === "login_required")
+    )
+      leftOpen++;
     log.info(`  → ${rec.status}: ${rec.notes}`);
   }
-  const open = rt.store.countApplications("needs_manual");
-  if (!opts.auto && open > 0 && process.stdin.isTTY && !rt.config.headless) {
-    log.info(`apply: ${open} tab(s) left open for your review. Press Enter to close the browser.`);
-    await new Promise<void>((resolve) => process.stdin.once("data", () => resolve()));
-  }
+  if (interactive && leftOpen > 0)
+    await ask(`apply: ${leftOpen} tab(s) left open for you. Press Enter to close the browser. `);
   await closeBrowser();
 }

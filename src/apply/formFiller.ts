@@ -4,6 +4,7 @@ import type { LLM } from "../llm/types.ts";
 import type { Page } from "playwright";
 import { log } from "../log.ts";
 import { z } from "zod";
+import { VOICE, tidyProse } from "./coverLetter.ts";
 
 export interface FieldInfo {
   id: string;
@@ -193,6 +194,7 @@ const FieldAction = z.object({
     "uncheck",
     "upload_cv",
     "upload_cover_letter",
+    "fill_cover_letter",
     "skip",
   ]),
   value: z
@@ -226,14 +228,16 @@ Truthfulness is absolute: fill fields only with facts from the profile. Never cl
 
 Field guidance:
 - Name/email/phone/location/links: from the profile. Phone in international format.
-- Resume/CV file input: action "upload_cv". Cover letter file input: "upload_cover_letter"; cover letter textarea: fill with the provided cover letter text.
+- Resume/CV file input: action "upload_cv". Cover letter file input: "upload_cover_letter". Cover letter text box: "fill_cover_letter" (the letter is written for you; leave value empty). Only use the cover letter actions when the form has a cover letter field.
 - Salary / rate expectations: quote at or slightly above criteria.minHourlyUsd per hour (or the annual equivalent ×2080) unless the posting states a range that is higher, then use its lower bound. Say "negotiable" only in free-text fields that ask for a sentence.
 - "How did you hear about us": pick the option matching the job source (LinkedIn, Indeed, job board, other).
 - Work authorization / relocation / sponsorship: answer truthfully for a candidate living in criteria.candidateCountry who works remotely. Do not tick consent boxes for background checks or terms unless required to proceed; do tick "I agree to the privacy policy" style boxes when required.
 - Voluntary self-identification (gender, race, veteran, disability): choose "decline to self-identify" / "prefer not to say" options.
-- Free-text questions ("why us", "describe experience with X"): 2-4 sentences grounded in the profile and the job description.
+- Free-text questions ("why us", "describe experience with X"): 2-4 sentences grounded in the profile and the job description, written as the candidate.
 - Pre-filled fields with a correct value: "skip".
 - For selects/radios/comboboxes use the exact option label.
+
+${VOICE}
 
 Buttons: pick the button that advances the application (Apply, Easy Apply, Next, Continue, Review, Submit application). Set nextButtonIsFinalSubmit=true only for the button that sends the application. Never pick sign-in buttons; if a login is needed set pageState=login_required.
 
@@ -243,7 +247,6 @@ export interface PlanContext {
   profile: Profile;
   criteria: Criteria;
   job: Job;
-  coverLetter: string;
   step: number;
   history: string[];
 }
@@ -254,14 +257,13 @@ export async function planStep(
   inv: PageInventory,
   ctx: PlanContext,
 ): Promise<FormPlan> {
-  return llm.structured({
+  const plan = await llm.structured({
     model,
     system: SYSTEM,
     cachedContext: `CANDIDATE PROFILE\n${JSON.stringify(ctx.profile, null, 2)}\n\nCRITERIA\n${JSON.stringify(ctx.criteria, null, 2)}`,
     content: [
       `JOB: ${ctx.job.title} at ${ctx.job.company} (source: ${ctx.job.source})`,
       `Job description (excerpt):\n${ctx.job.description.slice(0, Math.min(3000, llm.maxInputChars / 2))}`,
-      `\nCOVER LETTER TEXT:\n${ctx.coverLetter}`,
       `\nSTEP ${ctx.step}. Previous steps: ${ctx.history.length ? ctx.history.join(" | ") : "none"}`,
       `\nPAGE URL: ${inv.url}\nPAGE TITLE: ${inv.title}`,
       `\nFIELDS:\n${JSON.stringify(inv.fields, null, 1)}`,
@@ -272,11 +274,16 @@ export async function planStep(
     effort: "medium",
     maxTokens: 8_000,
   });
+  const textareas = new Set(inv.fields.filter((f) => f.kind === "textarea").map((f) => f.id));
+  for (const a of plan.fieldActions)
+    if (a.action === "fill" && textareas.has(a.fieldId)) a.value = tidyProse(a.value);
+  return plan;
 }
 
 export interface ExecuteOptions {
   cvPath: string;
-  coverLetterPath: string | null;
+  /** Called only when the form has a cover letter field; writes or reuses the letter. */
+  coverLetter: () => Promise<{ path: string; text: string }>;
 }
 
 export async function executeActions(
@@ -316,6 +323,19 @@ export async function executeActions(
             await loc.fill(a.value, T);
           }
           break;
+        case "fill_cover_letter": {
+          const { text } = await opts.coverLetter();
+          if (
+            field.kind === "textarea" &&
+            (await loc.evaluate((e) => e instanceof HTMLTextAreaElement))
+          )
+            await loc.fill(text, T);
+          else {
+            await loc.click(T);
+            await loc.fill(text, T).catch(() => loc.pressSequentially(text, T));
+          }
+          break;
+        }
         case "select":
           if (field.kind === "select") {
             await loc.selectOption({ label: a.value }, T).catch(() => loc.selectOption(a.value, T));
@@ -344,10 +364,8 @@ export async function executeActions(
           await page.waitForTimeout(1500);
           break;
         case "upload_cover_letter":
-          if (opts.coverLetterPath) {
-            await loc.setInputFiles(opts.coverLetterPath, T);
-            await page.waitForTimeout(1000);
-          }
+          await loc.setInputFiles((await opts.coverLetter()).path, T);
+          await page.waitForTimeout(1000);
           break;
       }
     } catch (err) {
