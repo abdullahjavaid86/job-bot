@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { ApplicationStatus } from "../types.ts";
+import { coverLetterPath } from "../apply/coverLetter.ts";
+import { ApplicationStatus, type Job, type Profile } from "../types.ts";
 import type { StateStore } from "../store/state.ts";
 
 export interface DashboardOptions {
@@ -9,6 +10,10 @@ export interface DashboardOptions {
   dataDir: string;
   /** Read on every request so edits to criteria.json apply without a restart. */
   minScore: () => number;
+  /** Contact details shown as copy buttons; null until `jobbot profile` has run. */
+  profile: () => Profile | null;
+  /** Returns the saved letter for the job, writing one first if missing or if asked to. */
+  coverLetter: (job: Job, regenerate: boolean) => Promise<{ path: string; text: string }>;
   port: number;
 }
 
@@ -28,6 +33,18 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** A JSON object body (empty means {}); undefined when malformed. */
+function parseJson(raw: string): Record<string, unknown> | undefined {
+  try {
+    const v: unknown = JSON.parse(raw || "{}");
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Serve a file only if it lives under data/screenshots or data/cover-letters. */
@@ -72,7 +89,32 @@ export async function handleRequest(
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/matches") {
-    json(res, 200, store.listMatches(opts.minScore()));
+    json(
+      res,
+      200,
+      store.listMatches(opts.minScore()).map((m) =>
+        Object.assign(m, {
+          hasCoverLetter: fs.existsSync(coverLetterPath(opts.dataDir, m.jobId)),
+        }),
+      ),
+    );
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/profile") {
+    const p = opts.profile();
+    if (!p) {
+      json(res, 404, { error: "no profile yet; run `pnpm jobbot profile`" });
+      return;
+    }
+    json(res, 200, {
+      fullName: p.fullName,
+      email: p.email,
+      phone: p.phone,
+      location: [p.city, p.country].filter(Boolean).join(", "),
+      linkedinUrl: p.linkedinUrl,
+      githubUrl: p.githubUrl,
+      portfolioUrl: p.portfolioUrl,
+    });
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/applications") {
@@ -103,13 +145,26 @@ export async function handleRequest(
     sendDataFile(res, opts.dataDir, url.searchParams.get("path") ?? "");
     return;
   }
+  const letterMatch = /^\/api\/jobs\/(.+)\/cover-letter$/.exec(url.pathname);
+  if (req.method === "POST" && letterMatch) {
+    const job = store.getJob(decodeURIComponent(letterMatch[1]!));
+    if (!job) {
+      json(res, 404, { error: "unknown job" });
+      return;
+    }
+    const body = parseJson(await readBody(req));
+    if (body === undefined) {
+      json(res, 400, { error: "body must be JSON" });
+      return;
+    }
+    const { text } = await opts.coverLetter(job, body.regenerate === true);
+    json(res, 200, { text });
+    return;
+  }
   const statusMatch = /^\/api\/applications\/(.+)\/status$/.exec(url.pathname);
   if (req.method === "POST" && statusMatch) {
-    const raw = await readBody(req);
-    let body: { status?: unknown; note?: unknown };
-    try {
-      body = JSON.parse(raw || "{}") as typeof body;
-    } catch {
+    const body = parseJson(await readBody(req));
+    if (body === undefined) {
       json(res, 400, { error: "body must be JSON" });
       return;
     }

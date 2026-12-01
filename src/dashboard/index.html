@@ -262,6 +262,85 @@
       .toast.show {
         opacity: 1;
       }
+      .details {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 16px;
+      }
+      .details button {
+        display: inline-flex;
+        gap: 6px;
+        align-items: baseline;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .details button span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      tr.kit > td {
+        background: var(--ground);
+        padding: 16px;
+      }
+      .kitgrid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+        gap: 20px;
+      }
+      .kitgrid h3 {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--muted);
+        margin: 0 0 6px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .kitgrid ul {
+        margin: 0 0 14px;
+        padding-left: 18px;
+      }
+      .kitgrid textarea {
+        width: 100%;
+        min-height: 230px;
+        font: inherit;
+        font-size: 14px;
+        line-height: 1.5;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--paper);
+        color: var(--ink);
+        resize: vertical;
+      }
+      .steps {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-top: 14px;
+      }
+      a.button {
+        display: inline-block;
+        font-size: 14px;
+        padding: 6px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--action);
+        background: var(--action);
+        color: var(--action-ink);
+        text-decoration: none;
+      }
+      tr.kit .opened a.button {
+        background: var(--paper);
+        color: var(--action);
+      }
+      @media (max-width: 760px) {
+        .kitgrid {
+          grid-template-columns: 1fr;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         .toast {
           transition: none;
@@ -278,6 +357,7 @@
     <main>
       <h1>Job bot review</h1>
       <p class="lede" id="summary">Loading…</p>
+      <div class="details" id="details" hidden></div>
 
       <h2>Needs your review</h2>
       <div class="queue" id="review"></div>
@@ -327,6 +407,10 @@
       let filter = "queued";
       let matches = [];
       let applications = [];
+      const openKits = new Set();
+      const opened = new Set();
+      const letters = new Map();
+      const kitId = (jobId) => `kit-${jobId.replace(/[^a-z0-9]/gi, "-")}`;
 
       function toast(msg) {
         const t = $("#toast");
@@ -413,6 +497,83 @@
             : "");
       }
 
+      async function copy(text, what) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(`Copied ${what}`);
+        } catch {
+          toast("Copy failed; select the text and copy it by hand");
+        }
+      }
+
+      async function loadDetails() {
+        const p = await api("/api/profile").catch(() => null);
+        const el = $("#details");
+        if (!p) return;
+        const items = [
+          ["Name", p.fullName],
+          ["Email", p.email],
+          ["Phone", p.phone],
+          ["Location", p.location],
+          ["LinkedIn", p.linkedinUrl],
+          ["GitHub", p.githubUrl],
+          ["Portfolio", p.portfolioUrl],
+        ].filter((x) => x[1]);
+        el.innerHTML = items
+          .map(
+            ([label, value]) =>
+              `<button data-copy="${esc(value)}" data-what="${esc(label.toLowerCase())}" title="Copy ${esc(label.toLowerCase())}"><span>${esc(label)}</span>${esc(value)}</button>`,
+          )
+          .join("");
+        el.hidden = items.length === 0;
+      }
+
+      async function fetchLetter(jobId, regenerate) {
+        const { text } = await api(`/api/jobs/${encodeURIComponent(jobId)}/cover-letter`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ regenerate }),
+        });
+        letters.set(jobId, text);
+        const m = matches.find((x) => x.jobId === jobId);
+        if (m) m.hasCoverLetter = true;
+        renderRows();
+      }
+
+      function kitRow(m) {
+        const list = (xs) =>
+          xs.length
+            ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+            : `<p class="meta">None noted.</p>`;
+        const letter = letters.get(m.jobId);
+        const letterBlock =
+          letter !== undefined
+            ? `<textarea data-letter-for="${esc(m.jobId)}" aria-label="Cover letter">${esc(letter)}</textarea>
+          <div class="steps">
+            <button data-copy-letter="${esc(m.jobId)}">Copy letter</button>
+            <button data-write="${esc(m.jobId)}" data-regenerate="true">Rewrite</button>
+          </div>`
+            : `<button data-write="${esc(m.jobId)}" data-regenerate="false" class="primary">Write cover letter</button>
+          <p class="meta">Takes a few seconds. Saved to data/cover-letters and reused if the bot applies later.</p>`;
+        return `<tr class="kit" id="${kitId(m.jobId)}"><td colspan="8">
+      <div class="kitgrid">
+        <div>
+          <h3>Bring up</h3>${list(m.strengths)}
+          <h3>Be ready for</h3>${list(m.gaps)}
+        </div>
+        <div>
+          <h3>Cover letter</h3>${letterBlock}
+        </div>
+      </div>
+      <div class="steps ${opened.has(m.jobId) ? "opened" : ""}">
+        <a class="button" href="${esc(m.applyUrl || m.url)}" target="_blank" rel="noopener" data-opened="${esc(m.jobId)}">Open application ↗</a>
+        <button data-job="${esc(m.jobId)}" data-status="applied" class="${opened.has(m.jobId) ? "primary" : ""}">I applied</button>
+        <button data-job="${esc(m.jobId)}" data-status="skipped">Skip</button>
+        ${opened.has(m.jobId) ? `<span class="meta">Done on their site? Mark it here.</span>` : ""}
+      </div>
+    </td></tr>`;
+      }
+
       function renderRows() {
         const rows = matches.filter((m) => {
           if (filter === "queued")
@@ -456,8 +617,8 @@
       <td>${esc(rate)}</td>
       <td class="why">${m.eligible ? "eligible" : "ineligible"}${why ? ` — ${esc(why)}` : ""}</td>
       <td>${status}</td>
-      <td>${m.applicationStatus === null ? `<button data-job="${esc(m.jobId)}" data-status="applied" title="I applied to this by hand">Mark applied</button> <button data-job="${esc(m.jobId)}" data-status="skipped">Skip</button>` : ""}</td>
-    </tr>`;
+      <td>${m.applicationStatus === null || m.applicationStatus === "failed" || m.applicationStatus === "login_required" ? `<button data-kit="${esc(m.jobId)}" aria-expanded="${openKits.has(m.jobId)}" aria-controls="${kitId(m.jobId)}">${openKits.has(m.jobId) ? "Close kit" : "Apply kit"}</button>` : ""}</td>
+    </tr>${openKits.has(m.jobId) ? kitRow(m) : ""}`;
           })
           .join("");
         $("#rowcount").textContent = `${rows.length} of ${matches.length} scored jobs`;
@@ -479,7 +640,52 @@
         renderRows();
       }
 
+      document.addEventListener("input", (e) => {
+        const t = e.target.closest("textarea[data-letter-for]");
+        if (t) letters.set(t.dataset.letterFor, t.value);
+      });
+
       document.addEventListener("click", async (e) => {
+        const opener = e.target.closest("a[data-opened]");
+        if (opener) {
+          opened.add(opener.dataset.opened);
+          setTimeout(renderRows, 0);
+          return;
+        }
+        const kit = e.target.closest("button[data-kit]");
+        if (kit) {
+          const id = kit.dataset.kit;
+          if (openKits.has(id)) openKits.delete(id);
+          else openKits.add(id);
+          renderRows();
+          const m = matches.find((x) => x.jobId === id);
+          if (openKits.has(id) && m?.hasCoverLetter && !letters.has(id))
+            fetchLetter(id, false).catch((err) => toast(err.message));
+          return;
+        }
+        const write = e.target.closest("button[data-write]");
+        if (write) {
+          write.disabled = true;
+          write.textContent = "Writing…";
+          try {
+            await fetchLetter(write.dataset.write, write.dataset.regenerate === "true");
+          } catch (err) {
+            toast(err.message);
+            write.disabled = false;
+            write.textContent = "Try again";
+          }
+          return;
+        }
+        const copyLetter = e.target.closest("button[data-copy-letter]");
+        if (copyLetter) {
+          await copy(letters.get(copyLetter.dataset.copyLetter) ?? "", "cover letter");
+          return;
+        }
+        const copyField = e.target.closest("button[data-copy]");
+        if (copyField) {
+          await copy(copyField.dataset.copy, copyField.dataset.what);
+          return;
+        }
         const b = e.target.closest("button[data-status]");
         if (b) {
           const noteEl = b.dataset.note ? document.getElementById(b.dataset.note) : null;
@@ -501,6 +707,7 @@
         }
       });
 
+      loadDetails();
       load().catch((err) => {
         $("#summary").textContent = `Could not load data: ${err.message}`;
       });

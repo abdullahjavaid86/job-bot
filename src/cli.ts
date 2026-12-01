@@ -7,9 +7,20 @@ import { closeBrowser } from "./browser.ts";
 import { DEFAULT_MODEL, loadConfig, loadDotenv, parseProvider } from "./config.ts";
 import { log } from "./log.ts";
 import { startDashboard } from "./dashboard/server.ts";
-import { apply, createRuntime, ensureProfile, loadCriteria, match, search } from "./pipeline.ts";
+import { ensureCoverLetter } from "./apply/coverLetter.ts";
+import {
+  apply,
+  createRuntime,
+  ensureProfile,
+  loadCriteria,
+  loadProfile,
+  match,
+  search,
+} from "./pipeline.ts";
 import { renderReport } from "./report.ts";
 import { StateStore } from "./store/state.ts";
+import { createLLM } from "./llm/index.ts";
+import type { LLM } from "./llm/types.ts";
 
 const splitList = (v: string) =>
   v
@@ -152,10 +163,26 @@ async function main(): Promise<void> {
     .option("--port <n>", "port on 127.0.0.1", (v) => Number.parseInt(v, 10), 4310)
     .action(async (o: { port: number }) => {
       const store = new StateStore(config.dataDir);
+      let llm: LLM | null = null;
       const server = await startDashboard({
         store,
         dataDir: config.dataDir,
         minScore: () => loadCriteria(config.dataDir).minMatchScore,
+        profile: () => loadProfile(config.dataDir)?.profile ?? null,
+        coverLetter: async (job, regenerate) => {
+          const saved = loadProfile(config.dataDir);
+          if (!saved) throw new Error("No profile yet; run `pnpm jobbot profile` first.");
+          llm ??= createLLM(config);
+          return ensureCoverLetter(
+            llm,
+            config.model,
+            saved.profile,
+            saved.criteria,
+            job,
+            config.dataDir,
+            regenerate,
+          );
+        },
         port: o.port,
       });
       log.info(`dashboard: http://127.0.0.1:${server.port}  (Ctrl+C to stop)`);

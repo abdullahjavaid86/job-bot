@@ -4,12 +4,22 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startDashboard, type DashboardHandle } from "../src/dashboard/server.ts";
 import { StateStore } from "../src/store/state.ts";
-import { job } from "./helpers.ts";
+import { coverLetterPath } from "../src/apply/coverLetter.ts";
+import type { Job, Profile } from "../src/types.ts";
+import { job, testProfile } from "./helpers.ts";
 
 let dir: string;
 let store: StateStore;
 let server: DashboardHandle;
+let profile: Profile | null = testProfile;
+const letterCalls: Array<[string, boolean]> = [];
 const base = () => `http://127.0.0.1:${server.port}`;
+const postLetter = (id: string, body: string) =>
+  fetch(`${base()}/api/jobs/${encodeURIComponent(id)}/cover-letter`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  });
 const v = (jobId: string, score: number, eligible = true) => ({
   jobId,
   score,
@@ -46,7 +56,20 @@ beforeAll(async () => {
     screenshot: path.join(dir, "screenshots", "a.png"),
     coverLetterPath: null,
   });
-  server = await startDashboard({ store, dataDir: dir, minScore: () => 70, port: 0 });
+  fs.mkdirSync(path.join(dir, "cover-letters"));
+  fs.writeFileSync(coverLetterPath(dir, "c"), "saved");
+  server = await startDashboard({
+    store,
+    dataDir: dir,
+    minScore: () => 70,
+    profile: () => profile,
+    coverLetter: async (j: Job, regenerate: boolean) => {
+      letterCalls.push([j.id, regenerate]);
+      if (j.id === "b") throw new Error("model unavailable");
+      return { path: coverLetterPath(dir, j.id), text: `letter for ${j.title}` };
+    },
+    port: 0,
+  });
 });
 afterAll(() => {
   server.close();
@@ -73,6 +96,46 @@ describe("dashboard server", () => {
       ["c", false, null],
       ["b", false, null],
     ]);
+  });
+  it("flags which scored jobs already have a saved cover letter", async () => {
+    const m = (await (await fetch(`${base()}/api/matches`)).json()) as Array<
+      Record<string, unknown>
+    >;
+    expect(Object.fromEntries(m.map((x) => [x.jobId, x.hasCoverLetter]))).toEqual({
+      a: false,
+      b: false,
+      c: true,
+    });
+  });
+  it("serves contact details for copying, or 404 before a profile exists", async () => {
+    const res = await fetch(`${base()}/api/profile`);
+    expect(await res.json()).toEqual({
+      fullName: "Ada Khan",
+      email: "ada@example.com",
+      phone: "+92 300 0000000",
+      location: "Lahore, Pakistan",
+      linkedinUrl: "https://linkedin.com/in/ada",
+      githubUrl: "",
+      portfolioUrl: "",
+    });
+    profile = null;
+    expect((await fetch(`${base()}/api/profile`)).status).toBe(404);
+    profile = testProfile;
+  });
+  it("writes or fetches a cover letter on demand", async () => {
+    const ok = await postLetter("a", "{}");
+    expect(await ok.json()).toEqual({ text: "letter for A" });
+    expect((await postLetter("a", '{"regenerate":true}')).status).toBe(200);
+    expect(letterCalls).toEqual([
+      ["a", false],
+      ["a", true],
+    ]);
+    expect((await postLetter("zzz", "{}")).status).toBe(404);
+    expect((await postLetter("a", "{not json")).status).toBe(400);
+    expect((await postLetter("a", "[1]")).status).toBe(400);
+    const failed = await postLetter("b", "{}");
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual({ error: "model unavailable" });
   });
   it("lists applications joined with job info", async () => {
     const a = (await (await fetch(`${base()}/api/applications`)).json()) as Array<

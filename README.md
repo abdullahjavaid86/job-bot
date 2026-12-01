@@ -18,9 +18,12 @@ What it does end to end:
    eligibility for a Pakistan-based / worldwide freelancer, estimates the hourly rate, and
    recommends apply or skip.
 5. **Apply** – opens the application in Chromium, inventories the form, asks Claude to map
-   every field to a truthful answer from your profile, uploads your CV, writes a tailored cover
-   letter, and walks through multi-step forms. By default it **stops before the final submit**
-   so you can review; `--auto` submits.
+   every field to a truthful answer from your profile, uploads your CV, and walks through
+   multi-step forms. A cover letter is written only when the form has a field for it. By default
+   it **stops before the final submit** and asks in the terminal: `y` submits, `s` skips the
+   job, anything else leaves the tab open for you. At a login page or CAPTCHA it waits for you
+   to clear it in the browser window and press Enter. `--auto` submits without asking; with
+   `--headless` or no terminal it never waits and leaves those jobs for review instead.
 6. **Report** – everything is tracked in a SQLite database (`data/jobbot.sqlite`) and summarised
    in `data/report.md`.
 
@@ -131,7 +134,8 @@ automation; use `--browser` and LinkedIn applying at your own risk of account re
 pnpm jobbot dashboard            # http://127.0.0.1:4310
 ```
 
-A local page (no build, no external assets, bound to localhost) with two parts:
+A local page (no build, no external assets, bound to localhost). At the top, your name, email,
+phone, location and profile links are copy buttons for filling forms by hand. Below that:
 
 - **Needs your review** – every application the bot could not finish (`needs_manual`,
   `login_required`, `failed`), with the bot's note, the job link, the cover letter, and the
@@ -140,8 +144,12 @@ A local page (no build, no external assets, bound to localhost) with two parts:
   is appended to the record.
 - **Scored jobs** – every verdict with score, eligibility reason, rate check, applicant count,
   and whether it currently qualifies for an application at your `minMatchScore`. Filters:
-  queued, eligible, with an application, all. _Mark applied_ / _Skip_ on any row records a
-  manual application so the bot will not apply to it.
+  queued, eligible, with an application, all. _Apply kit_ on a row without an application
+  opens the points to bring up and the gaps to be ready for, a cover letter you can write,
+  edit, copy or rewrite (saved to `data/cover-letters/` and reused if the bot applies later),
+  the application link, and _I applied_ / _Skip_ buttons that record the outcome so the bot
+  will not apply to it. Writing a letter from the dashboard uses the same provider and model
+  flags as the other commands.
 
 The apply/skip decision is computed from the stored verdict fields against the **current**
 `minMatchScore` in `data/criteria.json`, so lowering the threshold re-qualifies jobs that were
@@ -186,5 +194,6 @@ API or portals is exercised manually, not in the suite.
 ## Costs
 
 Each scored job is one Claude call with the profile cached; each application is roughly one call
-per form page plus one for the cover letter. `maxJobsToMatch` (default 60) and
+per form page, plus one for the cover letter when the form asks for one (two if the first draft
+uses stock phrases and gets rewritten). `maxJobsToMatch` (default 60) and
 `maxApplicationsPerRun` (default 10) in `data/criteria.json` cap a run.
