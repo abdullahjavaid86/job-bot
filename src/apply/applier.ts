@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { newPage } from "../browser.ts";
 import type { LLM } from "../llm/types.ts";
+import { trainingGigReason, trainingGigSignals } from "../filter/trainingGig.ts";
 import { log } from "../log.ts";
 import { ask as terminalAsk } from "../prompt.ts";
 import type { ApplicationRecord, ApplicationStatus, Criteria, Job, Profile } from "../types.ts";
@@ -71,6 +72,9 @@ export async function applyToJob(
     );
   }
 
+  const gig = trainingGigSignals(job);
+  if (gig) return record("skipped", `Skipped: ${trainingGigReason(gig)}.`);
+
   const coverLetter = async () => {
     const cl = await ensureCoverLetter(llm, opts.model, profile, criteria, job, opts.dataDir);
     coverLetterPath = cl.path;
@@ -106,6 +110,12 @@ export async function applyToJob(
           return record("applied", plan.note, await shot("submitted"));
         case "already_applied":
           return record("skipped", "Already applied according to the page.");
+        case "ai_training":
+          return record(
+            "skipped",
+            `Skipped: AI-training data work, not a hire. ${plan.note} (${inv.url})`,
+            await shot("ai-training"),
+          );
         case "not_applicable":
           return record("needs_manual", `Not a fillable application: ${plan.note} (${inv.url})`);
         case "login_required":

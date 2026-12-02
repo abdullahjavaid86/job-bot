@@ -173,6 +173,41 @@ describe("applyToJob login wall", () => {
   });
 });
 
+describe("applyToJob AI-training checks", () => {
+  it("skips a posting that reads as AI-training work without opening the browser or the model", async () => {
+    const fake = fakeLLM({});
+    const rec = await applyToJob(
+      fake.llm,
+      testProfile,
+      DEFAULT_CRITERIA,
+      job({ url: plainUrl, description: "Join our AI training project, paid per task." }),
+      {
+        model: "m",
+        dataDir: dir,
+        headless: true,
+        cvPath: path.join(dir, "cv.pdf"),
+        auto: true,
+        interactive: false,
+      },
+    );
+    expect(rec.status).toBe("skipped");
+    expect(rec.notes).toMatch(/^Skipped: looks like AI-training data work, not a hire/);
+    expect(fake.structuredCalls).toHaveLength(0);
+  });
+
+  it("skips when the application page itself reveals AI-training work", async () => {
+    const t = setup(
+      plainUrl,
+      [() => ({ ...loginPlan, pageState: "ai_training", note: "interview recorded for training" })],
+      [],
+    );
+    const rec = await t.run();
+    expect(rec.status).toBe("skipped");
+    expect(rec.notes).toMatch(/^Skipped: AI-training data work, not a hire\. interview recorded/);
+    expect(t.questions).toEqual([]);
+  });
+});
+
 describe("applyToJob cover letter", () => {
   it("writes the letter only when the form has a box for it, and records where it went", async () => {
     const t = setup(letterUrl, [formPlan], ["y"]);

@@ -1,5 +1,6 @@
 import type { Criteria, Job } from "../types.ts";
 import { bestHourlyUsd } from "./rate.ts";
+import { trainingGigReason, trainingGigSignals } from "./trainingGig.ts";
 
 export interface PrefilterResult {
   keep: Job[];
@@ -97,6 +98,11 @@ export function prefilter(jobs: Job[], criteria: Criteria): PrefilterResult {
     const lock = regionLock(job, criteria.candidateCountry);
     if (lock) {
       rejected.push({ job, reason: `restricted to ${lock}` });
+      continue;
+    }
+    const gig = trainingGigSignals(job);
+    if (gig) {
+      rejected.push({ job, reason: trainingGigReason(gig) });
       continue;
     }
     const hay = `${job.title} ${job.description}`.toLowerCase();

@@ -13,10 +13,13 @@ What it does end to end:
    counts). With `--browser` it also drives a real Chromium window for Indeed and Toptal.
 3. **Prefilter** – deterministic rules: remote/hybrid only, allowed employment types, pay at or
    above your hourly floor when stated, fewer than N applicants when known, no "US only" style
-   region locks, no duplicates, nothing you already applied to.
+   region locks, no duplicates, nothing you already applied to, and no AI-training data work
+   posing as a job (phrases like "AI training project", "paid per task", or an AI-trainer
+   title; weaker hints such as "AI interview" or a platform like Mercor or micro1 need two).
 4. **Match** – Claude scores each remaining posting 0-100 against your profile, checks
    eligibility for a Pakistan-based / worldwide freelancer, estimates the hourly rate, and
-   recommends apply or skip.
+   recommends apply or skip. Postings that recruit people to produce AI training data (grading
+   model output, task quotas, interviews recorded for training) are marked ineligible.
 5. **Apply** – opens the application in Chromium, inventories the form, asks Claude to map
    every field to a truthful answer from your profile, uploads your CV, and walks through
    multi-step forms. A cover letter is written only when the form has a field for it. By default

@@ -6,6 +6,21 @@ import { job } from "./helpers.ts";
 const reasons = (r: ReturnType<typeof prefilter>) => r.rejected.map((x) => x.reason);
 
 describe("prefilter", () => {
+  it("rejects AI-training data work with the matched phrases as the reason", () => {
+    const r = prefilter(
+      [
+        job({
+          title: "Open Source Contributor",
+          description: "An AI training project, paid per task.",
+        }),
+      ],
+      DEFAULT_CRITERIA,
+    );
+    expect(r.keep).toHaveLength(0);
+    expect(reasons(r)).toEqual([
+      'looks like AI-training data work, not a hire ("ai training project", "paid per task")',
+    ]);
+  });
   it("keeps a plain remote contract job with unknown pay and applicants", () => {
     const r = prefilter([job()], DEFAULT_CRITERIA);
     expect(r.keep).toHaveLength(1);

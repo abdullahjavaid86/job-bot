@@ -5,7 +5,7 @@ import { coverLetterPath } from "../apply/coverLetter.ts";
 import { ApplicationStatus, type Job, type Profile } from "../types.ts";
 import type { StateStore } from "../store/state.ts";
 
-export interface DashboardOptions {
+interface DashboardOptions {
   store: StateStore;
   dataDir: string;
   /** Read on every request so edits to criteria.json apply without a restart. */
@@ -62,7 +62,7 @@ function sendDataFile(res: http.ServerResponse, dataDir: string, requested: stri
   fs.createReadStream(resolved).pipe(res);
 }
 
-export async function handleRequest(
+async function handleRequest(
   opts: DashboardOptions,
   req: http.IncomingMessage,
   res: http.ServerResponse,

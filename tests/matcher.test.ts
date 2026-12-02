@@ -41,6 +41,8 @@ const verdict = (over: Partial<Verdict> = {}): Verdict => ({
   workModeOk: true,
   strengths: ["React"],
   gaps: [],
+  realHire: true,
+  realHireReason: "normal engineering role",
   ...over,
 });
 
@@ -100,6 +102,26 @@ describe("matchJobs", () => {
     );
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ jobId: "b", score: 55, recommendation: "skip" });
+  });
+  it("marks AI-training gigs ineligible even when the model scores them well", async () => {
+    const llm = {
+      concurrency: 1,
+      maxInputChars: 60_000,
+      structured: async () =>
+        verdict({
+          score: 95,
+          realHire: false,
+          realHireReason: "Paid per task to grade model output.",
+        }),
+    } as unknown as LLM;
+    const [m] = await matchJobs(llm, profile, DEFAULT_CRITERIA, [job({ id: "g" })], { model: "m" });
+    expect(m).toMatchObject({
+      eligible: false,
+      eligibilityReason:
+        "Looks like AI-training data work, not a hire: Paid per task to grade model output.",
+      recommendation: "skip",
+    });
+    expect(m).not.toHaveProperty("realHire");
   });
   it("handles an empty job list", async () => {
     const llm = { structured: vi.fn(), concurrency: 4, maxInputChars: 60_000 } as unknown as LLM;

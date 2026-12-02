@@ -1,11 +1,16 @@
 import pLimit from "p-limit";
-import type { z } from "zod";
+import { z } from "zod";
 import type { LLM } from "../llm/types.ts";
 import { log } from "../log.ts";
 import { MatchResult, type Criteria, type Job, type Profile } from "../types.ts";
 
 /** What the model returns; the apply/skip decision is made in code, not by the model. */
-const Verdict = MatchResult.omit({ jobId: true, recommendation: true });
+const Verdict = MatchResult.omit({ jobId: true, recommendation: true }).extend({
+  realHire: z
+    .boolean()
+    .describe("False when the posting is AI-training data work or data collection, not a job"),
+  realHireReason: z.string(),
+});
 
 const SYSTEM = `You are a meticulous recruiting analyst assessing whether a candidate fits a job. You are given the candidate's profile and criteria (cached context) and one job posting.
 
@@ -16,6 +21,8 @@ eligible / eligibilityReason: the candidate lives in criteria.candidateCountry a
 rateCheck: "pass" if stated or clearly implied pay is at or above criteria.minHourlyUsd per hour (convert annual ÷ 2080, monthly ÷ 173, daily ÷ 8, non-USD at rough market rates); "fail" if below; "unknown" if pay is not stated. Put your estimate in estimatedHourlyUsd (null if unknown).
 
 employmentTypeOk / workModeOk: whether the posting's type and mode are within the criteria lists (treat unstated as ok).
+
+realHire / realHireReason: false when the posting is really recruiting people to produce AI training data rather than hiring them: solving, writing, or grading tasks for model training, reviewing or rating AI-generated output, RLHF or annotation gig work paid per task, "expert networks" for AI labs, or an "interview" (often with an AI interviewer) whose recordings or answers feed model training. Signs include "AI training project", "paid per task", minimum task quotas, hiring "experts" within 48 hours, and platforms like micro1, Mercor, Outlier, DataAnnotation, or Alignerr. Engineering roles that build AI products, or ML jobs that train the company's own models, are real hires. Give a one-sentence reason either way.
 
 strengths / gaps: 2-5 short bullets each, concrete, referencing the posting's requirements.`;
 
@@ -62,10 +69,18 @@ export async function matchJob(
     effort: "medium",
     maxTokens: 4_000,
   });
+  const { realHire, realHireReason, ...rest } = verdict;
+  const result = realHire
+    ? rest
+    : {
+        ...rest,
+        eligible: false,
+        eligibilityReason: `Looks like AI-training data work, not a hire: ${realHireReason}`,
+      };
   return {
     jobId: job.id,
-    ...verdict,
-    recommendation: decideRecommendation(verdict, opts.minMatchScore),
+    ...result,
+    recommendation: decideRecommendation(result, opts.minMatchScore),
   };
 }
 

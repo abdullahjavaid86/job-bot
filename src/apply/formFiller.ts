@@ -211,6 +211,7 @@ const FormPlan = z.object({
     "external_apply_link",
     "not_applicable",
     "blocked",
+    "ai_training",
   ]),
   fieldActions: z.array(FieldAction),
   nextButtonId: z.string().nullable().describe("Button to click after filling; null if none"),
@@ -232,6 +233,7 @@ Field guidance:
 - Salary / rate expectations: quote at or slightly above criteria.minHourlyUsd per hour (or the annual equivalent ×2080) unless the posting states a range that is higher, then use its lower bound. Say "negotiable" only in free-text fields that ask for a sentence.
 - "How did you hear about us": pick the option matching the job source (LinkedIn, Indeed, job board, other).
 - Work authorization / relocation / sponsorship: answer truthfully for a candidate living in criteria.candidateCountry who works remotely. Do not tick consent boxes for background checks or terms unless required to proceed; do tick "I agree to the privacy policy" style boxes when required.
+- Consent to use your answers, recordings, video, or interview to train or improve AI models: never tick it. If the application cannot continue without it, set pageState=ai_training.
 - Voluntary self-identification (gender, race, veteran, disability): choose "decline to self-identify" / "prefer not to say" options.
 - Free-text questions ("why us", "describe experience with X"): 2-4 sentences grounded in the profile and the job description, written as the candidate.
 - Pre-filled fields with a correct value: "skip".
@@ -241,7 +243,7 @@ ${VOICE}
 
 Buttons: pick the button that advances the application (Apply, Easy Apply, Next, Continue, Review, Submit application). Set nextButtonIsFinalSubmit=true only for the button that sends the application. Never pick sign-in buttons; if a login is needed set pageState=login_required.
 
-pageState: "form" when there are fields or an advancing button; "login_required" when the page asks to sign in; "already_applied" if the page says so; "submitted" if a success/thank-you message is shown; "external_apply_link" when the only way forward is an Apply link to another site (choose it as nextButtonId); "blocked" for CAPTCHAs or bot checks; "not_applicable" when the page is not an application at all (e.g. Toptal network sign-up, expired posting).`;
+pageState: "form" when there are fields or an advancing button; "login_required" when the page asks to sign in; "already_applied" if the page says so; "submitted" if a success/thank-you message is shown; "external_apply_link" when the only way forward is an Apply link to another site (choose it as nextButtonId); "blocked" for CAPTCHAs or bot checks; "not_applicable" when the page is not an application at all (e.g. Toptal network sign-up, expired posting); "ai_training" when the page shows this is AI-training data work rather than a job (tasks to train or grade AI models, paid per task, an "interview" whose recordings are used for model training) or requires consent to use your submission for AI training.`;
 
 export interface PlanContext {
   profile: Profile;
