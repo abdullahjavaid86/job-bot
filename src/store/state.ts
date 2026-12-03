@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { z } from "zod";
 import {
   ApplicationRecord,
+  ApplicationStatus,
   Job,
   MatchResult,
-  type ApplicationStatus,
   type EmploymentType,
   type SalaryPeriod,
   type WorkMode,
@@ -64,6 +65,14 @@ CREATE TABLE IF NOT EXISTS rejected (
   reason TEXT NOT NULL,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL REFERENCES jobs(id),
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_job ON notes(job_id);
 `;
 
 type Row = Record<string, string | number | null>;
@@ -359,18 +368,51 @@ export class StateStore {
     return rows.map(rowToJob);
   }
 
-  /** Every scored job with its verdict, current qualification, and application status (for the dashboard). */
-  listMatches(minScore: number): MatchListing[] {
+  /**
+   * One page of scored jobs with their verdict, current qualification, and application status,
+   * filtered, searched, and sorted in SQL. `minScore` is the apply threshold, not a filter.
+   */
+  queryMatches(minScore: number, query: MatchQuery): { items: MatchListing[]; total: number } {
+    const where: string[] = [];
+    const args: SQLInputValue[] = [];
+    const add = (sql: string, ...values: SQLInputValue[]) => {
+      where.push(sql);
+      args.push(...values);
+    };
+    if (query.view === "queued")
+      add(
+        `(${QUALIFIES}) AND (a.status IS NULL OR a.status IN ('failed', 'login_required'))`,
+        minScore,
+      );
+    else if (query.view === "eligible") add("m.eligible = 1");
+    else if (query.view === "applications") add("a.status IS NOT NULL");
+    for (const word of query.q.trim().split(/\s+/).filter(Boolean))
+      add(
+        "(j.title || ' ' || j.company || ' ' || j.location || ' ' || j.source) LIKE ? ESCAPE '\\'",
+        `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`,
+      );
+    if (query.source) add("j.source = ?", query.source);
+    if (query.status === "none") add("a.status IS NULL");
+    else if (query.status) add("a.status = ?", query.status);
+    if (query.minScore !== undefined) add("m.score >= ?", query.minScore);
+
+    const from = `FROM matches m JOIN jobs j ON j.id = m.job_id
+        LEFT JOIN applications a ON a.job_id = j.id
+        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+    const total = Number((this.db.prepare(`SELECT COUNT(*) n ${from}`).get(...args) as Row).n);
+    const col = MATCH_SORT_SQL[query.sort];
+    const dir = query.dir === "asc" ? "ASC" : "DESC";
     const rows = this.db
       .prepare(`SELECT j.id, j.title, j.company, j.source, j.url, j.apply_url, j.location, j.applicants,
           m.score, m.eligible, m.eligibility_reason, m.rate_check, m.estimated_hourly_usd,
           m.employment_type_ok, m.work_mode_ok, m.strengths, m.gaps, m.matched_at,
-          (${QUALIFIES}) AS qualifies, a.status AS app_status
-        FROM matches m JOIN jobs j ON j.id = m.job_id
-        LEFT JOIN applications a ON a.job_id = j.id
-        ORDER BY m.score DESC, j.id`)
-      .all(minScore) as Row[];
-    return rows.map((r) => ({
+          (${QUALIFIES}) AS qualifies, a.status AS app_status, a.notes AS app_notes,
+          (SELECT COUNT(*) FROM notes n WHERE n.job_id = j.id) AS note_count
+        ${from}
+        ORDER BY (${col}) IS NULL, ${col} ${dir}, m.score DESC, j.id
+        LIMIT ? OFFSET ?`)
+      .all(minScore, ...args, query.limit, query.offset) as Row[];
+    const items = rows.map((r) => ({
       jobId: String(r.id),
       title: String(r.title),
       company: String(r.company),
@@ -391,7 +433,52 @@ export class StateStore {
       matchedAt: String(r.matched_at),
       qualifies: r.qualifies === 1,
       applicationStatus: r.app_status === null ? null : (String(r.app_status) as ApplicationStatus),
+      applicationNotes: r.app_notes === null ? "" : String(r.app_notes),
+      noteCount: Number(r.note_count),
     }));
+    return { items, total };
+  }
+
+  /** Boards that have at least one scored job, for the dashboard's board filter. */
+  matchSources(): string[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT DISTINCT j.source FROM matches m JOIN jobs j ON j.id = m.job_id ORDER BY 1",
+        )
+        .all() as Row[]
+    ).map((r) => String(r.source));
+  }
+
+  listNotes(jobId: string): Note[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM notes WHERE job_id = ? ORDER BY created_at DESC, id DESC")
+        .all(jobId) as Row[]
+    ).map(rowToNote);
+  }
+
+  /** Returns undefined when the job is unknown. */
+  addNote(jobId: string, body: string): Note | undefined {
+    if (!this.getJob(jobId)) return undefined;
+    const ts = now();
+    const r = this.db
+      .prepare(
+        "INSERT INTO notes (job_id, body, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING *",
+      )
+      .get(jobId, body, ts, ts) as Row;
+    return rowToNote(r);
+  }
+
+  updateNote(id: number, body: string): Note | undefined {
+    const r = this.db
+      .prepare("UPDATE notes SET body = ?, updated_at = ? WHERE id = ? RETURNING *")
+      .get(body, now(), id) as Row | undefined;
+    return r ? rowToNote(r) : undefined;
+  }
+
+  deleteNote(id: number): boolean {
+    return Number(this.db.prepare("DELETE FROM notes WHERE id = ?").run(id).changes) > 0;
   }
 
   /** Human override from the dashboard: change an application's status and append a note. */
@@ -420,6 +507,47 @@ export class StateStore {
   }
 }
 
+export interface Note {
+  id: number;
+  jobId: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const rowToNote = (r: Row): Note => ({
+  id: Number(r.id),
+  jobId: String(r.job_id),
+  body: String(r.body),
+  createdAt: String(r.created_at),
+  updatedAt: String(r.updated_at),
+});
+
+/** Sortable columns; the key is what clients send, the value is trusted SQL. */
+const MATCH_SORT_SQL = {
+  score: "m.score",
+  title: "j.title COLLATE NOCASE",
+  company: "j.company COLLATE NOCASE",
+  board: "j.source",
+  applicants: "j.applicants",
+  pay: "m.estimated_hourly_usd",
+  scored: "m.matched_at",
+  status: "a.status",
+} as const;
+
+export const MatchQuery = z.object({
+  view: z.enum(["queued", "eligible", "applications", "all"]).default("all"),
+  q: z.string().max(200).default(""),
+  source: z.string().max(40).default(""),
+  status: z.enum(["", "none", ...ApplicationStatus.options]).default(""),
+  minScore: z.coerce.number().min(0).max(100).optional(),
+  sort: z.enum(Object.keys(MATCH_SORT_SQL) as [keyof typeof MATCH_SORT_SQL]).default("score"),
+  dir: z.enum(["asc", "desc"]).default("desc"),
+  limit: z.coerce.number().int().min(1).max(200).default(25),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+export type MatchQuery = z.infer<typeof MatchQuery>;
+
 /** SQL form of the apply rule; bind the score threshold as the single parameter. */
 const QUALIFIES =
   "m.eligible = 1 AND m.rate_check != 'fail' AND m.employment_type_ok = 1 AND m.work_mode_ok = 1 AND m.score >= ?";
@@ -445,4 +573,7 @@ export interface MatchListing {
   matchedAt: string;
   qualifies: boolean;
   applicationStatus: ApplicationStatus | null;
+  /** What the bot logged while applying, plus manual status changes. */
+  applicationNotes: string;
+  noteCount: number;
 }

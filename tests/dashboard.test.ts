@@ -72,9 +72,9 @@ beforeAll(async () => {
   runs = new RunManager({ control, cwd: dir, dataDir: dir, spawnArgs: fakeSpawn });
   scheduler = new Scheduler(control, runs);
   store.upsertJobs([
-    job({ id: "a", title: "A" }),
-    job({ id: "b", title: "B" }),
-    job({ id: "c", title: "C" }),
+    job({ id: "a", title: "A", company: "Acme" }),
+    job({ id: "b", title: "B", company: "Acme" }),
+    job({ id: "c", title: "C", company: "Acme" }),
   ]);
   store.setMatch(verdict("a", 90));
   store.setMatch(verdict("b", 65));
@@ -179,14 +179,79 @@ describe("jobs and applications", () => {
     });
   });
   it("lists matches with saved letters and tailored CVs", async () => {
-    const m = await getJson<Array<Record<string, unknown>>>("/api/matches");
+    const page = await getJson<{ items: Array<Record<string, unknown>> }>("/api/matches");
     expect(
-      m.map((x) => [x.jobId, x.qualifies, x.applicationStatus, x.hasCoverLetter, x.cvUrl !== null]),
+      page.items.map((x) => [
+        x.jobId,
+        x.qualifies,
+        x.applicationStatus,
+        x.hasCoverLetter,
+        x.cvUrl !== null,
+      ]),
     ).toEqual([
       ["a", true, "login_required", false, true],
       ["c", false, null, true, false],
       ["b", false, null, false, false],
     ]);
+  });
+  it("filters, sorts, and pages matches on the server", async () => {
+    type Page = {
+      items: Array<{ jobId: string }>;
+      total: number;
+      page: number;
+      pages: number;
+      pageSize: number;
+      sources: string[];
+    };
+    const ids = (p: Page) => p.items.map((x) => x.jobId);
+    const p1 = await getJson<Page>("/api/matches?sort=title&dir=asc&pageSize=2");
+    expect([ids(p1), p1.total, p1.page, p1.pages, p1.sources]).toEqual([
+      ["a", "b"],
+      3,
+      1,
+      2,
+      ["test"],
+    ]);
+    expect(ids(await getJson<Page>("/api/matches?sort=title&dir=asc&pageSize=2&page=2"))).toEqual([
+      "c",
+    ]);
+    expect(ids(await getJson<Page>("/api/matches?view=queued"))).toEqual(["a"]);
+    expect(ids(await getJson<Page>("/api/matches?q=B&status=none"))).toEqual(["b"]);
+    expect(ids(await getJson<Page>("/api/matches?minScore=80&source="))).toEqual(["a", "c"]);
+  });
+  it("moves a page past the end back to the last page", async () => {
+    const p = await getJson<{ page: number; items: unknown[] }>("/api/matches?pageSize=2&page=9");
+    expect([p.page, p.items.length]).toEqual([2, 1]);
+  });
+  it("rejects bad match queries", async () => {
+    for (const qs of ["sort=id", "dir=up", "view=mine", "page=0", "pageSize=500", "minScore=abc"])
+      expect((await fetch(`${base()}/api/matches?${qs}`)).status, qs).toBe(400);
+  });
+  it("adds, edits, lists, and deletes notes on a job", async () => {
+    const created = await send("POST", "/api/jobs/b/notes", { body: "  Recruiter replied  " });
+    expect(created.status).toBe(201);
+    const note = (await created.json()) as { id: number; body: string; jobId: string };
+    expect(note).toMatchObject({ jobId: "b", body: "Recruiter replied" });
+    await send("POST", "/api/jobs/b/notes", { body: "Second" });
+    expect(
+      (await getJson<Array<{ body: string }>>("/api/jobs/b/notes")).map((n) => n.body),
+    ).toEqual(["Second", "Recruiter replied"]);
+    const counted = await getJson<{ items: Array<{ noteCount: number }> }>("/api/matches?q=B");
+    expect(counted.items[0]?.noteCount).toBe(2);
+
+    const edited = await send("PUT", `/api/notes/${note.id}`, { body: "Interview on Monday" });
+    expect(((await edited.json()) as { body: string }).body).toBe("Interview on Monday");
+    expect((await send("DELETE", `/api/notes/${note.id}`, {})).status).toBe(200);
+    expect((await send("DELETE", `/api/notes/${note.id}`, {})).status).toBe(404);
+    expect((await send("PUT", `/api/notes/${note.id}`, { body: "x" })).status).toBe(404);
+  });
+  it("refuses empty notes and notes on unknown jobs", async () => {
+    expect((await send("POST", "/api/jobs/b/notes", { body: "   " })).status).toBe(400);
+    expect((await send("POST", "/api/jobs/b/notes", {})).status).toBe(400);
+    expect((await send("POST", "/api/jobs/b/notes", { body: "x".repeat(5001) })).status).toBe(400);
+    expect((await send("POST", "/api/jobs/zzz/notes", { body: "hi" })).status).toBe(404);
+    expect((await fetch(`${base()}/api/jobs/zzz/notes`)).status).toBe(404);
+    expect((await send("DELETE", "/api/notes/abc", {})).status).toBe(404);
   });
   it("lists applications joined with job info", async () => {
     const a = await getJson<Array<Record<string, unknown>>>("/api/applications");
@@ -368,6 +433,15 @@ describe("runs", () => {
     expect((await send("POST", `/api/runs/${run.id}/stop`, {})).status).toBe(200);
     expect((await runs.wait(run.id))?.status).toBe("stopped");
     expect((await send("POST", `/api/runs/${run.id}/stop`, {})).status).toBe(409);
+  });
+  it("pages run history newest first with a total", async () => {
+    type Runs = { runs: Array<{ id: number }>; total: number };
+    const all = await getJson<Runs>("/api/runs");
+    expect(all.total).toBeGreaterThanOrEqual(2);
+    const second = await getJson<Runs>("/api/runs?limit=1&offset=1");
+    expect([second.runs.map((r) => r.id), second.total]).toEqual([[all.runs[1]!.id], all.total]);
+    expect((await fetch(`${base()}/api/runs?limit=0`)).status).toBe(400);
+    expect((await fetch(`${base()}/api/runs?offset=-1`)).status).toBe(400);
   });
   it("validates the task", async () => {
     expect(

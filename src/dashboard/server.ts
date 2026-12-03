@@ -10,7 +10,7 @@ import { checkCron, type Scheduler } from "../runner/scheduler.ts";
 import { TASK_LABELS, TaskSpec } from "../runner/tasks.ts";
 import { sourceCatalog } from "../sources/index.ts";
 import { ScheduleInput, type ControlStore } from "../store/control.ts";
-import type { StateStore } from "../store/state.ts";
+import { MatchQuery, type StateStore } from "../store/state.ts";
 import { ApplicationStatus, Criteria, DEFAULT_CRITERIA, type Job, type Profile } from "../types.ts";
 
 export interface DashboardOptions {
@@ -176,6 +176,18 @@ interface Ctx {
 /** A route returns a body to send as JSON (200), or writes the response itself. */
 type Route = [method: string, path: RegExp, handler: (ctx: Ctx) => unknown];
 
+/** The Jobs table's query string: filters and sort from MatchQuery, paged by page number. */
+const MatchPage = MatchQuery.omit({ limit: true, offset: true }).extend({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+const NoteBody = z.object({ body: z.string().trim().min(1).max(5000) });
+
+/** Query parameters with empty values dropped, so "?source=" means "any board". */
+const queryParams = (url: URL) =>
+  Object.fromEntries([...url.searchParams].filter(([, v]) => v.trim() !== ""));
+
 const fileUrl = (p: string) => `/api/file?path=${encodeURIComponent(p)}`;
 
 const scheduleInput = async (req: http.IncomingMessage) => {
@@ -240,13 +252,65 @@ function routes(opts: DashboardOptions): Route[] {
     [
       "GET",
       /^\/api\/matches$/,
-      () =>
-        store.listMatches(opts.minScore()).map((m) =>
-          Object.assign(m, {
-            hasCoverLetter: fs.existsSync(coverLetterPath(opts.dataDir, m.jobId)),
-            cvUrl: tailoredCvUrl(m.jobId),
-          }),
-        ),
+      ({ url }) => {
+        const { page: asked, pageSize, ...filters } = parse(MatchPage, queryParams(url));
+        const minScore = opts.minScore();
+        const fetchPage = (page: number) =>
+          store.queryMatches(minScore, {
+            ...filters,
+            limit: pageSize,
+            offset: (page - 1) * pageSize,
+          });
+        let page = asked;
+        let result = fetchPage(page);
+        const pages = Math.max(1, Math.ceil(result.total / pageSize));
+        // A filter change can leave the client on a page that no longer exists.
+        if (page > pages) {
+          page = pages;
+          result = fetchPage(page);
+        }
+        return {
+          items: result.items.map((m) =>
+            Object.assign(m, {
+              hasCoverLetter: fs.existsSync(coverLetterPath(opts.dataDir, m.jobId)),
+              cvUrl: tailoredCvUrl(m.jobId),
+            }),
+          ),
+          total: result.total,
+          page,
+          pageSize,
+          pages,
+          sources: store.matchSources(),
+        };
+      },
+    ],
+    ["GET", /^\/api\/jobs\/(.+)\/notes$/, ({ params }) => store.listNotes(job(params[0]!).id)],
+    [
+      "POST",
+      /^\/api\/jobs\/(.+)\/notes$/,
+      async ({ req, res, params }) => {
+        const j = job(params[0]!);
+        const { body } = parse(NoteBody, await readJson(req));
+        json(res, 201, store.addNote(j.id, body));
+      },
+    ],
+    [
+      "PUT",
+      /^\/api\/notes\/(\d+)$/,
+      async ({ req, params }) => {
+        const { body } = parse(NoteBody, await readJson(req));
+        const note = store.updateNote(idParam(params[0]!), body);
+        if (!note) throw new HttpError(404, "unknown note");
+        return note;
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/notes\/(\d+)$/,
+      ({ params }) => {
+        if (!store.deleteNote(idParam(params[0]!))) throw new HttpError(404, "unknown note");
+        return { ok: true };
+      },
     ],
     [
       "GET",
@@ -364,10 +428,20 @@ function routes(opts: DashboardOptions): Route[] {
     [
       "GET",
       /^\/api\/runs$/,
-      ({ url }) => ({
-        active: runs.activeRun(),
-        runs: control.listRuns(Math.min(200, Number(url.searchParams.get("limit")) || 50)),
-      }),
+      ({ url }) => {
+        const { limit, offset } = parse(
+          z.object({
+            limit: z.coerce.number().int().min(1).max(200).default(50),
+            offset: z.coerce.number().int().min(0).default(0),
+          }),
+          queryParams(url),
+        );
+        return {
+          active: runs.activeRun(),
+          runs: control.listRuns(limit, offset),
+          total: control.countRuns(),
+        };
+      },
     ],
     [
       "POST",

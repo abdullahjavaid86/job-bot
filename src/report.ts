@@ -1,4 +1,4 @@
-import type { StateStore } from "./store/state.ts";
+import { MatchQuery, type StateStore } from "./store/state.ts";
 
 export function renderReport(store: StateStore, minScore: number): string {
   const lines: string[] = [];
@@ -16,7 +16,7 @@ export function renderReport(store: StateStore, minScore: number): string {
     "| score | apply? | eligible | rate | job | applicants | url |",
     "|---|---|---|---|---|---|---|",
   );
-  for (const m of store.listMatches(minScore).slice(0, 25)) {
+  for (const m of store.queryMatches(minScore, MatchQuery.parse({})).items) {
     const rate = `${m.rateCheck}${m.estimatedHourlyUsd ? ` ($${m.estimatedHourlyUsd.toFixed(0)}/h)` : ""}`;
     const why = m.eligible ? "yes" : `no: ${m.eligibilityReason.slice(0, 60)}`;
     lines.push(

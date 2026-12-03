@@ -143,10 +143,13 @@ and phone widths. Keep it open while you want schedules to fire.
 - **Overview** – your pipeline as a rotating 3D funnel (one particle per job, by stage: seen,
   filtered out, scored, queued, applied), the applications waiting on you, quick-start buttons,
   and recent runs.
-- **Jobs** – every scored job with filters and search. _Apply kit_ opens the points to bring
-  up, the gaps to be ready for, a CV tailored to the job, a cover letter you can write, edit,
-  copy or rewrite, your contact details as copy buttons, the application link, and
-  _I applied_ / _Skip_.
+- **Jobs** – every scored job, paged, filtered (view, board, status, minimum score), searched,
+  and sorted on the server; your filters are remembered in the browser. _Details_ opens the
+  points to bring up, the gaps to be ready for, a CV tailored to the job, a cover letter you
+  can write, edit, copy or rewrite, your contact details as copy buttons, your notes on the
+  job (add, edit, delete; stored in `data/jobbot.sqlite`), and what the bot logged. The
+  application link and a status menu stay pinned at the bottom; the menu only offers
+  statuses the job is not already in.
 - **Runs** – start any command (full pipeline, read CV, search, score, apply, tailor CVs,
   report) with its options and watch the live log. When the bot needs a decision (a login,
   a CAPTCHA, "submit this application?") the question appears here and on every page, with
@@ -193,7 +196,7 @@ data/
   criteria.json     search criteria (edit by hand if you like)
   jobbot.sqlite     all jobs seen, prefilter rejections, match verdicts, applications
                     plus dashboard settings, schedules, and run logs
-                    (tables: jobs, matches, applications, rejected, meta, settings, schedules, runs)
+                    (tables: jobs, matches, applications, notes, rejected, meta, settings, schedules, runs)
   cover-letters/    one tailored cover letter per application
   cv-base.json      your CV as data (edit to fix the transcription)
   cvs/              one tailored CV per job

@@ -12,8 +12,8 @@ const esc = (s) =>
 const safeHref = (u) => (/^https?:\/\//i.test(String(u ?? "")) ? esc(u) : "#");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-async function api(path, method = "GET", body) {
-  const init = { method, headers: {} };
+async function api(path, method = "GET", body, signal) {
+  const init = { method, headers: {}, signal };
   if (body !== undefined) {
     init.headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -125,10 +125,15 @@ const state = {
   meta: null,
   summary: null,
   profile: null,
-  matches: [],
   applications: [],
-  jobFilter: "queued",
-  jobQuery: "",
+  /** Jobs table query (filters, sort, page); restored from localStorage on load. */
+  jobs: null,
+  /** The page of jobs on screen: { items, total, page, pages, pageSize, sources }. */
+  jobPage: null,
+  /** The job open in the details sheet. */
+  kitJob: null,
+  notes: new Map(),
+  runsPage: 1,
   viewedRunId: null,
   live: { id: null, es: null, log: "", progress: "", question: null, run: null },
 };
@@ -642,7 +647,7 @@ async function viewOverview(view) {
 function applicationItem(a) {
   const actions = [
     ["applied", "I applied", "primary"],
-    ["failed", "Retry next run", ""],
+    ["failed", "Back in the queue", ""],
     ["skipped", "Skip", ""],
   ].filter(([s]) => s !== a.status);
   return `<article class="item">
@@ -668,18 +673,59 @@ function runItem(r) {
 }
 
 /* jobs */
-function jobRows() {
-  const q = state.jobQuery.toLowerCase();
-  return state.matches.filter((m) => {
-    if (q && !`${m.title} ${m.company} ${m.location} ${m.source}`.toLowerCase().includes(q))
-      return false;
-    if (state.jobFilter === "queued")
-      return m.qualifies && [null, "failed", "login_required"].includes(m.applicationStatus);
-    if (state.jobFilter === "eligible") return m.eligible;
-    if (state.jobFilter === "applications") return m.applicationStatus !== null;
-    return true;
-  });
+const JOB_QUERY_KEY = "jobbot.jobs";
+const JOB_DEFAULTS = {
+  view: "queued",
+  q: "",
+  source: "",
+  status: "",
+  minScore: "",
+  sort: "score",
+  dir: "desc",
+  page: 1,
+  pageSize: 25,
+};
+/** [key, label, kind]; kind picks the default direction and how the direction is worded. */
+const JOB_SORTS = [
+  ["score", "Score", "number"],
+  ["title", "Title", "text"],
+  ["company", "Company", "text"],
+  ["board", "Board", "text"],
+  ["applicants", "Applicants", "number"],
+  ["pay", "Pay", "number"],
+  ["scored", "Date scored", "date"],
+  ["status", "Status", "text"],
+];
+const sortKind = (key) => JOB_SORTS.find((s) => s[0] === key)?.[2] ?? "number";
+const defaultDir = (key) => (sortKind(key) === "text" ? "asc" : "desc");
+function dirLabel(key, dir) {
+  const words = {
+    text: ["A to Z", "Z to A"],
+    number: ["Low to high", "High to low"],
+    date: ["Oldest first", "Newest first"],
+  }[sortKind(key)];
+  return dir === "asc" ? words[0] : words[1];
 }
+
+function loadJobQuery() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(JOB_QUERY_KEY) || "{}");
+    return { ...JOB_DEFAULTS, ...saved };
+  } catch {
+    return { ...JOB_DEFAULTS };
+  }
+}
+function saveJobQuery() {
+  try {
+    localStorage.setItem(JOB_QUERY_KEY, JSON.stringify(state.jobs));
+  } catch {
+    // Private windows can refuse storage; the page still works without it.
+  }
+}
+const filtersActive = () => {
+  const q = state.jobs;
+  return Boolean(q.q.trim() || q.source || q.status || q.minScore !== "");
+};
 
 function fitText(m) {
   if (!m.eligible) return m.eligibilityReason;
@@ -694,93 +740,223 @@ function fitText(m) {
     .join(", ");
 }
 
-function renderJobRows() {
-  const rows = jobRows();
+const jobStatusLabel = (m) =>
+  m.applicationStatus === "failed"
+    ? "Failed, retries next run"
+    : m.applicationStatus
+      ? STATUS_LABEL[m.applicationStatus]
+      : m.qualifies
+        ? "Queued"
+        : "Not queued";
+const jobStatusPill = (m) =>
+  m.applicationStatus
+    ? pill(m.applicationStatus)
+    : m.qualifies
+      ? pill("queued")
+      : `<span class="muted">Not queued</span>`;
+
+function jobRow(m) {
+  const rate = m.estimatedHourlyUsd
+    ? `$${Math.round(m.estimatedHourlyUsd)}/h`
+    : m.rateCheck === "unknown"
+      ? "Not stated"
+      : m.rateCheck;
+  const notes = m.noteCount
+    ? `<span class="note-count">${m.noteCount} note${m.noteCount === 1 ? "" : "s"}</span>`
+    : "";
+  const ready = m.qualifies && [null, "failed", "login_required"].includes(m.applicationStatus);
+  return `<tr>
+    <td class="score-cell"><span class="score ${m.score >= 80 ? "hi" : ""}">${m.score}</span></td>
+    <td><a class="job-title" href="${safeHref(m.applyUrl || m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a>${notes}<div class="muted">${esc(m.company)}, ${esc(m.location)}</div></td>
+    <td data-label="Board">${esc(m.source)}</td>
+    <td data-label="Applicants">${m.applicants ?? "Unknown"}</td>
+    <td data-label="Pay">${esc(rate)}</td>
+    <td class="why" title="${esc(fitText(m))}"><span class="clamp">${esc(fitText(m))}</span></td>
+    <td>${jobStatusPill(m)}</td>
+    <td class="actions"><button data-kit="${esc(m.jobId)}" class="${ready ? "primary" : ""}" aria-label="Details for ${esc(m.title)}">Details</button></td>
+  </tr>`;
+}
+
+function sortHeader(key, label) {
+  const q = state.jobs;
+  const on = q.sort === key;
+  const aria = on ? ` aria-sort="${q.dir === "asc" ? "ascending" : "descending"}"` : "";
+  return `<th${aria}><button class="th-sort" data-sort="${key}" title="Sort by ${label.toLowerCase()}">${label}<i class="sort-ind ${on ? q.dir : ""}" aria-hidden="true"></i></button></th>`;
+}
+
+const pageButton = (target, label, aria, off) =>
+  `<button data-goto="${target}" ${off ? "disabled" : ""} aria-label="${aria}">${label}</button>`;
+
+/** A pager for any paged list. `scope` tells the click handler which list to move. */
+function pager(scope, { page, pages, total, pageSize }, sizes) {
+  if (!total) return "";
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(total, page * pageSize);
+  return `<nav class="pager" data-pager="${scope}" aria-label="Pages">
+    <span class="muted small">${from}–${to} of ${total}</span>
+    ${sizes ? `<label class="pager-size small muted">Rows per page <select data-page-size>${sizes.map((n) => `<option ${n === pageSize ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}
+    <div class="row pager-nav">
+      ${pageButton(1, "First", "First page", page === 1)}
+      ${pageButton(page - 1, "Previous", "Previous page", page === 1)}
+      <span class="small pager-at">Page ${page} of ${pages}</span>
+      ${pageButton(page + 1, "Next", "Next page", page >= pages)}
+      ${pageButton(pages, "Last", "Last page", page >= pages)}
+    </div>
+  </nav>`;
+}
+
+function renderJobs() {
+  const data = state.jobPage;
   const body = $("#job-rows");
-  if (!body) return;
-  body.innerHTML = rows.length
-    ? rows
-        .map((m) => {
-          const status = m.applicationStatus
-            ? pill(m.applicationStatus)
-            : m.qualifies
-              ? pill("queued")
-              : `<span class="muted">Not queued</span>`;
-          const rate = m.estimatedHourlyUsd
-            ? `$${Math.round(m.estimatedHourlyUsd)}/h`
-            : m.rateCheck === "unknown"
-              ? "Not stated"
-              : m.rateCheck;
-          return `<tr>
-          <td class="score-cell"><span class="score ${m.score >= 80 ? "hi" : ""}">${m.score}</span></td>
-          <td><a class="job-title" href="${safeHref(m.applyUrl || m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a><div class="muted">${esc(m.company)}, ${esc(m.location)}</div></td>
-          <td data-label="Board">${esc(m.source)}</td>
-          <td data-label="Applicants">${m.applicants ?? "Unknown"}</td>
-          <td data-label="Pay">${esc(rate)}</td>
-          <td class="why" title="${esc(fitText(m))}"><span class="clamp">${esc(fitText(m))}</span></td>
-          <td>${status}</td>
-          <td class="actions"><button data-kit="${esc(m.jobId)}" class="${m.qualifies && !m.applicationStatus ? "primary" : ""}">Apply kit</button></td>
-        </tr>`;
-        })
-        .join("")
-    : `<tr><td colspan="8"><div class="empty">No jobs match this filter. Try another one, or run a search from the <a href="#/runs">Runs</a> page.</div></td></tr>`;
-  $("#job-count").textContent = `${rows.length} of ${state.matches.length} scored jobs`;
+  if (!body || !data) return;
+  const q = state.jobs;
+  body.innerHTML = data.items.length
+    ? data.items.map(jobRow).join("")
+    : `<tr><td colspan="8"><div class="empty">${
+        filtersActive()
+          ? `No jobs match these filters. <button class="quiet" data-clear-filters>Clear filters</button>`
+          : q.view === "all"
+            ? `No scored jobs yet. Run a search from the <a href="#/runs">Runs</a> page.`
+            : `Nothing here. Try another view, or run a search from the <a href="#/runs">Runs</a> page.`
+      }</div></td></tr>`;
+  $("#job-head").innerHTML =
+    `<tr>${sortHeader("score", "Score")}${sortHeader("title", "Job")}${sortHeader("board", "Board")}${sortHeader("applicants", "Applicants")}${sortHeader("pay", "Pay")}<th>Fit</th>${sortHeader("status", "Status")}<th><span class="visually-hidden">Actions</span></th></tr>`;
+  $("#job-count").textContent = `${data.total} job${data.total === 1 ? "" : "s"}`;
+  $("#job-pager").innerHTML = pager("jobs", data, [10, 25, 50, 100]);
+  const source = $("#job-source");
+  source.innerHTML = `<option value="">All boards</option>${data.sources.map((s) => `<option ${s === q.source ? "selected" : ""}>${esc(s)}</option>`).join("")}`;
+  $("#job-sort").value = q.sort;
+  const dirBtn = $("#job-dir");
+  dirBtn.textContent = dirLabel(q.sort, q.dir);
+  dirBtn.setAttribute("aria-label", `Sort direction: ${dirLabel(q.sort, q.dir)}`);
+  $("#clear-filters").hidden = !filtersActive();
+  for (const b of $$("[data-filter]"))
+    b.setAttribute("aria-pressed", String(b.dataset.filter === q.view));
+}
+
+let jobsAbort = null;
+async function loadJobs() {
+  saveJobQuery();
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(state.jobs)) if (String(v).trim() !== "") params.set(k, v);
+  jobsAbort?.abort();
+  const ctrl = new AbortController();
+  jobsAbort = ctrl;
+  $(".table-wrap")?.setAttribute("aria-busy", "true");
+  try {
+    const data = await api(`/api/matches?${params}`, "GET", undefined, ctrl.signal);
+    state.jobPage = data;
+    state.jobs.page = data.page;
+    renderJobs();
+  } catch (err) {
+    if (err.name !== "AbortError") toast(err.message);
+  } finally {
+    if (jobsAbort === ctrl) $(".table-wrap")?.removeAttribute("aria-busy");
+  }
+}
+
+/** Change the jobs query and reload; any change other than paging goes back to page 1. */
+function setJobQuery(patch) {
+  Object.assign(state.jobs, "page" in patch ? patch : { ...patch, page: 1 });
+  return loadJobs();
+}
+
+let searchTimer;
+function debouncedJobQuery(patch) {
+  Object.assign(state.jobs, patch, { page: 1 });
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadJobs, 300);
 }
 
 async function viewJobs(view) {
-  const [matches, summary, profile] = await Promise.all([
-    api("/api/matches"),
+  const [summary, profile] = await Promise.all([
     api("/api/summary"),
     api("/api/profile").catch(() => null),
   ]);
-  state.matches = matches;
   state.summary = summary;
   state.profile = profile;
-  const filters = [
+  const q = state.jobs;
+  const views = [
     ["queued", "Queued"],
     ["eligible", "Eligible"],
     ["applications", "Applied or reviewed"],
     ["all", "All"],
   ];
+  const statuses = [
+    ["", "Any status"],
+    ["none", "No application yet"],
+    ["applied", "Applied"],
+    ["needs_manual", "Needs you"],
+    ["login_required", "Login needed"],
+    ["failed", "Failed"],
+    ["skipped", "Skipped"],
+  ];
   view.innerHTML = `
-  <header class="page-head"><div><h1>Jobs</h1><p>Every posting the bot scored. Open the apply kit for a cover letter, a CV tailored to the job, and the link to apply.</p></div></header>
+  <header class="page-head"><div><h1>Jobs</h1><p>Every posting the bot scored. Open a job for its tailored CV, a cover letter, your notes, and the link to apply.</p></div><span class="muted" id="job-count"></span></header>
   <div class="toolbar">
-    <div class="seg" role="group" aria-label="Filter jobs">${filters.map(([k, l]) => `<button data-filter="${k}" aria-pressed="${state.jobFilter === k}">${l}</button>`).join("")}</div>
-    <input type="search" id="job-search" placeholder="Search title, company, board" aria-label="Search jobs" value="${esc(state.jobQuery)}">
-    <span class="muted small" id="job-count"></span>
+    <div class="seg" role="group" aria-label="Which jobs">${views.map(([k, l]) => `<button data-filter="${k}" aria-pressed="${q.view === k}">${l}</button>`).join("")}</div>
+    <input type="search" id="job-search" placeholder="Search title, company, location, board" aria-label="Search jobs" value="${esc(q.q)}">
+  </div>
+  <div class="toolbar filters">
+    <label class="mini-field"><span>Board</span><select id="job-source"></select></label>
+    <label class="mini-field"><span>Status</span><select id="job-status">${statuses.map(([v, l]) => `<option value="${v}" ${v === q.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+    <label class="mini-field score-field"><span>Score at least</span><input type="number" id="job-min-score" min="0" max="100" step="5" inputmode="numeric" placeholder="Any" value="${esc(q.minScore)}"></label>
+    <label class="mini-field"><span>Sort by</span><select id="job-sort">${JOB_SORTS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+    <button id="job-dir" class="dir-btn"></button>
+    <button id="clear-filters" class="quiet" data-clear-filters hidden>Clear filters</button>
   </div>
   <div class="table-wrap"><table>
-    <thead><tr><th>Score</th><th>Job</th><th>Board</th><th>Applicants</th><th>Pay</th><th>Fit</th><th>Status</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
-    <tbody id="job-rows"></tbody>
-  </table></div>`;
-  renderJobRows();
+    <thead id="job-head"></thead>
+    <tbody id="job-rows"><tr><td colspan="8"><div class="empty">Loading jobs…</div></td></tr></tbody>
+  </table></div>
+  <div id="job-pager"></div>`;
+  await loadJobs();
 }
 
-/* apply kit sheet */
+/* job details sheet */
 let sheetReturnFocus = null;
 const letters = new Map();
+let editingNote = null;
 
 function openKit(jobId) {
+  const m = state.jobPage?.items.find((x) => x.jobId === jobId);
+  if (!m) return;
+  state.kitJob = m;
+  editingNote = null;
   sheetReturnFocus = document.activeElement;
   $("#sheet").hidden = false;
   $("#sheet-backdrop").hidden = false;
   document.body.style.overflow = "hidden";
-  renderKit(jobId);
-  const m = state.matches.find((x) => x.jobId === jobId);
-  if (m?.hasCoverLetter && !letters.has(jobId)) loadLetter(jobId, false);
+  renderKit();
+  if (m.hasCoverLetter && !letters.has(jobId)) loadLetter(jobId, false);
+  loadNotes(jobId);
   $("#sheet .sheet-close")?.focus();
 }
 
 function closeKit() {
+  if ($("#sheet").hidden) return;
   $("#sheet").hidden = true;
   $("#sheet-backdrop").hidden = true;
   document.body.style.overflow = "";
+  state.kitJob = null;
   sheetReturnFocus?.focus?.();
 }
 
-function renderKit(jobId) {
-  const m = state.matches.find((x) => x.jobId === jobId);
+/** Statuses a job can move to from where it is; the current one is never offered. */
+function statusChoices(m) {
+  const s = m.applicationStatus;
+  return [
+    ["applied", "Applied"],
+    ["needs_manual", "Needs you"],
+    ["skipped", "Skipped"],
+    ["failed", "Back in the queue"],
+  ].filter(([v]) => v !== s && !(v === "failed" && [null, "login_required"].includes(s)));
+}
+
+function renderKit() {
+  const m = state.kitJob;
   if (!m) return closeKit();
+  const jobId = m.jobId;
   const p = state.profile;
   const letter = letters.get(jobId);
   const list = (xs) =>
@@ -799,30 +975,91 @@ function renderKit(jobId) {
       ].filter((x) => x[1])
     : [];
   $("#sheet").innerHTML = `
-    <div class="sheet-head">
-      <div><h2 id="sheet-title">${esc(m.title)}</h2><p class="muted">${esc(m.company)}, ${esc(m.location)}</p>
-      <div class="row" style="margin-top:8px"><span class="score ${m.score >= 80 ? "hi" : ""}">${m.score}</span>${m.applicationStatus ? pill(m.applicationStatus) : m.qualifies ? pill("queued") : ""}</div></div>
-      <button class="quiet sheet-close" aria-label="Close apply kit">Close</button>
-    </div>
-    <section><h3>Worth bringing up</h3>${list(m.strengths)}</section>
-    <section><h3>Be ready for</h3>${list(m.gaps)}</section>
-    <section>
-      <h3>Tailored CV</h3>
-      ${m.cvUrl ? `<div class="row"><a class="btn primary" href="${esc(m.cvUrl)}" target="_blank" rel="noopener">Open CV (PDF)</a><button data-cv="${esc(jobId)}" data-regenerate="true">Rewrite</button></div>` : `<div class="row"><button class="primary" data-cv="${esc(jobId)}" data-regenerate="false">Tailor my CV for this job</button></div><p class="muted small">Same layout as your CV. Skills and bullets reordered and reworded for this posting; nothing new is added.</p>`}
-    </section>
-    <section>
-      <h3>Cover letter</h3>
-      ${letter !== undefined ? `<textarea data-letter="${esc(jobId)}" aria-label="Cover letter">${esc(letter)}</textarea><div class="row"><button class="primary" data-copy-letter="${esc(jobId)}">Copy letter</button><button data-write="${esc(jobId)}" data-regenerate="true">Rewrite</button></div>` : `<div class="row"><button data-write="${esc(jobId)}" data-regenerate="false">Write cover letter</button></div><p class="muted small">Saved and reused if the bot applies to this job later.</p>`}
-    </section>
-    ${contacts.length ? `<section><h3>Your details</h3><div class="copy-strip">${contacts.map(([l, v]) => `<button data-copy="${esc(v)}" data-what="${esc(l.toLowerCase())}" title="Copy ${esc(l.toLowerCase())}"><small>${esc(l)}</small> ${esc(v)}</button>`).join("")}</div></section>` : ""}
-    <section>
-      <h3>Apply</h3>
-      <div class="row">
-        <a class="btn primary" href="${safeHref(m.applyUrl || m.url)}" target="_blank" rel="noopener">Open application</a>
-        <button data-status="applied" data-job="${esc(jobId)}">I applied</button>
-        <button data-status="skipped" data-job="${esc(jobId)}">Skip</button>
+    <div class="sheet-scroll">
+      <div class="sheet-head">
+        <div><h2 id="sheet-title">${esc(m.title)}</h2><p class="muted">${esc(m.company)}, ${esc(m.location)}</p>
+        <div class="row" style="margin-top:8px"><span class="score ${m.score >= 80 ? "hi" : ""}">${m.score}</span>${jobStatusPill(m)}</div></div>
+        <button class="quiet sheet-close" aria-label="Close job details">Close</button>
       </div>
-    </section>`;
+      <section><h3>Worth bringing up</h3>${list(m.strengths)}</section>
+      <section><h3>Be ready for</h3>${list(m.gaps)}</section>
+      <section>
+        <h3>Tailored CV</h3>
+        ${m.cvUrl ? `<div class="row"><a class="btn" href="${esc(m.cvUrl)}" target="_blank" rel="noopener">Open CV (PDF)</a><button data-cv="${esc(jobId)}" data-regenerate="true">Rewrite CV</button></div>` : `<div class="row"><button data-cv="${esc(jobId)}" data-regenerate="false">Tailor my CV for this job</button></div><p class="muted small">Same layout as your CV. Skills and bullets reordered and reworded for this posting; nothing new is added.</p>`}
+      </section>
+      <section>
+        <h3>Cover letter</h3>
+        ${letter !== undefined ? `<textarea data-letter="${esc(jobId)}" aria-label="Cover letter">${esc(letter)}</textarea><div class="row"><button data-copy-letter="${esc(jobId)}">Copy letter</button><button data-write="${esc(jobId)}" data-regenerate="true">Rewrite letter</button></div>` : `<div class="row"><button data-write="${esc(jobId)}" data-regenerate="false">Write cover letter</button></div><p class="muted small">Saved and reused if the bot applies to this job later.</p>`}
+      </section>
+      ${contacts.length ? `<section><h3>Your details</h3><div class="copy-strip">${contacts.map(([l, v]) => `<button data-copy="${esc(v)}" data-what="${esc(l.toLowerCase())}" title="Copy ${esc(l.toLowerCase())}"><small>${esc(l)}</small> ${esc(v)}</button>`).join("")}</div></section>` : ""}
+      <section class="notes" aria-labelledby="notes-title">
+        <div class="panel-head"><h3 id="notes-title">Notes</h3><span class="muted small" id="note-total"></span></div>
+        <form id="note-form" class="note-form">
+          <textarea name="body" rows="3" maxlength="5000" required aria-label="New note" placeholder="Who you spoke to, what pay came up, what happens next"></textarea>
+          <div class="row"><button type="submit">Save note</button><span class="muted small">Ctrl+Enter also saves</span></div>
+        </form>
+        <div id="note-list" class="list"></div>
+      </section>
+      ${m.applicationNotes ? `<section><details><summary>What the bot logged</summary><div class="note">${esc(m.applicationNotes)}</div></details></section>` : ""}
+    </div>
+    <div class="sheet-actions">
+      <a class="btn primary" href="${safeHref(m.applyUrl || m.url)}" target="_blank" rel="noopener">Open application</a>
+      <label class="status-select">
+        <span class="visually-hidden">Change status</span>
+        <select data-set-status="${esc(jobId)}">
+          <option value="" selected>Status: ${esc(jobStatusLabel(m))}</option>
+          <optgroup label="Change to">${statusChoices(m)
+            .map(([v, l]) => `<option value="${v}">${l}</option>`)
+            .join("")}</optgroup>
+        </select>
+      </label>
+    </div>`;
+  renderNotes();
+}
+
+function noteItem(n) {
+  if (editingNote === n.id)
+    return `<form class="item note-item" data-note-edit="${n.id}">
+      <textarea name="body" rows="3" maxlength="5000" required aria-label="Edit note">${esc(n.body)}</textarea>
+      <div class="row"><button type="submit" class="primary">Save</button><button type="button" data-note-cancel>Cancel</button></div>
+    </form>`;
+  const edited = n.updatedAt !== n.createdAt ? ", edited" : "";
+  return `<article class="item note-item">
+    <p class="note-body">${esc(n.body)}</p>
+    <div class="note-foot"><span class="muted small">${esc(fmtWhen(n.createdAt))}${edited}</span>
+      <span class="row"><button class="quiet" data-note-start="${n.id}">Edit</button><button class="quiet danger" data-note-delete="${n.id}">Delete</button></span></div>
+  </article>`;
+}
+
+function renderNotes() {
+  const el = $("#note-list");
+  const m = state.kitJob;
+  if (!el || !m) return;
+  const notes = state.notes.get(m.jobId);
+  $("#note-total").textContent = notes?.length ? `${notes.length} saved` : "";
+  el.innerHTML = !notes
+    ? `<p class="muted small">Loading notes…</p>`
+    : notes.length
+      ? notes.map(noteItem).join("")
+      : `<p class="muted small">No notes yet.</p>`;
+}
+
+async function loadNotes(jobId) {
+  try {
+    state.notes.set(jobId, await api(`/api/jobs/${encodeURIComponent(jobId)}/notes`));
+  } catch (err) {
+    toast(err.message);
+    state.notes.set(jobId, []);
+  }
+  if (state.kitJob?.jobId === jobId) renderNotes();
+}
+
+/** Keep the note badge in the table in step with the sheet. */
+function syncNoteCount(jobId) {
+  const n = state.notes.get(jobId)?.length ?? 0;
+  for (const m of [state.kitJob, ...(state.jobPage?.items ?? [])])
+    if (m?.jobId === jobId) m.noteCount = n;
+  renderJobs();
 }
 
 async function loadLetter(jobId, regenerate) {
@@ -830,15 +1067,46 @@ async function loadLetter(jobId, regenerate) {
     regenerate,
   });
   letters.set(jobId, text);
-  const m = state.matches.find((x) => x.jobId === jobId);
-  if (m) m.hasCoverLetter = true;
-  if (!$("#sheet").hidden) renderKit(jobId);
+  if (state.kitJob?.jobId === jobId) {
+    state.kitJob.hasCoverLetter = true;
+    renderKit();
+  }
+}
+
+const STATUS_TOAST = { failed: "Back in the queue" };
+async function setStatus(jobId, status) {
+  await api(`/api/applications/${encodeURIComponent(jobId)}/status`, "POST", { status });
+  toast(STATUS_TOAST[status] ?? `Marked ${STATUS_LABEL[status].toLowerCase()}`);
+  if (state.kitJob?.jobId === jobId) {
+    state.kitJob.applicationStatus = status;
+    renderKit();
+  }
+  if (current() === "jobs") loadJobs();
+  else route();
+  refreshSummary();
+}
+
+/** Two-step delete: the first click arms the button, a second within 4 s confirms. */
+function confirmArmed(t) {
+  if (t.classList.contains("armed")) return true;
+  const label = t.textContent;
+  t.classList.add("armed");
+  t.textContent = "Confirm delete";
+  setTimeout(() => {
+    t.classList.remove("armed");
+    t.textContent = label;
+  }, 4000);
+  return false;
 }
 
 /* runs */
+const RUNS_PAGE_SIZE = 12;
+const runsUrl = () =>
+  `/api/runs?limit=${RUNS_PAGE_SIZE}&offset=${(state.runsPage - 1) * RUNS_PAGE_SIZE}`;
+
 async function viewRuns(view) {
   if (!state.meta) state.meta = await api("/api/meta");
-  const data = await api("/api/runs?limit=30");
+  const data = await api(runsUrl());
   if (data.active) {
     state.viewedRunId ??= data.active.id;
     watchRun(data.active.id);
@@ -856,7 +1124,7 @@ async function viewRuns(view) {
         <div class="row"><button class="primary" type="submit" data-start>Start run</button></div>
         <p class="busy-note small muted" hidden></p>
       </form>
-      <div class="panel"><div class="panel-head"><h2>History</h2></div><div class="list" id="run-history"></div></div>
+      <div class="panel"><div class="panel-head"><h2>History</h2></div><div class="list" id="run-history"></div><div id="run-pager"></div></div>
     </div>
     <section class="panel console" aria-label="Run log">
       <div class="console-head" id="console-head"></div>
@@ -864,15 +1132,29 @@ async function viewRuns(view) {
       <div class="question" id="question" hidden></div>
     </section>
   </div>`;
-  renderRunHistory(data.runs);
+  renderRunHistory(data);
   await showRun(state.viewedRunId);
 }
 
-async function renderRunHistory(runs) {
-  const el = $("#run-history");
-  if (!el) return;
-  runs ??= (await api("/api/runs?limit=30")).runs;
-  el.innerHTML = runs.length ? runs.map(runItem).join("") : `<div class="empty">No runs yet.</div>`;
+async function renderRunHistory(data) {
+  if (!$("#run-history")) return;
+  data ??= await api(runsUrl());
+  const pages = Math.max(1, Math.ceil(data.total / RUNS_PAGE_SIZE));
+  if (state.runsPage > pages) {
+    state.runsPage = pages;
+    return renderRunHistory();
+  }
+  $("#run-history").innerHTML = data.runs.length
+    ? data.runs.map(runItem).join("")
+    : `<div class="empty">No runs yet.</div>`;
+  $("#run-pager").innerHTML =
+    pages > 1
+      ? pager(
+          "runs",
+          { page: state.runsPage, pages, total: data.total, pageSize: RUNS_PAGE_SIZE },
+          null,
+        )
+      : "";
 }
 
 let staticRun = null;
@@ -1173,10 +1455,9 @@ document.addEventListener("click", async (e) => {
       const { url } = await api(`/api/jobs/${encodeURIComponent(d.cv)}/cv`, "POST", {
         regenerate: d.regenerate === "true",
       });
-      const m = state.matches.find((x) => x.jobId === d.cv);
-      if (m) m.cvUrl = `${url}&v=${Date.now()}`;
+      if (state.kitJob?.jobId === d.cv) state.kitJob.cvUrl = `${url}&v=${Date.now()}`;
       toast("CV ready");
-      renderKit(d.cv);
+      renderKit();
     } catch (err) {
       toast(err.message);
       t.disabled = false;
@@ -1187,22 +1468,56 @@ document.addEventListener("click", async (e) => {
   if (d.status) {
     t.disabled = true;
     try {
-      await api(`/api/applications/${encodeURIComponent(d.job)}/status`, "POST", {
-        status: d.status,
-      });
-      toast(`Marked ${STATUS_LABEL[d.status].toLowerCase()}`);
-      closeKit();
-      route();
+      await setStatus(d.job, d.status);
     } catch (err) {
       toast(err.message);
       t.disabled = false;
     }
     return;
   }
-  if (d.filter) {
-    state.jobFilter = d.filter;
-    for (const b of $$("[data-filter]")) b.setAttribute("aria-pressed", String(b === t));
-    return renderJobRows();
+  if (d.filter) return setJobQuery({ view: d.filter });
+  if (d.sort) {
+    const same = state.jobs.sort === d.sort;
+    const flipped = state.jobs.dir === "asc" ? "desc" : "asc";
+    return setJobQuery({ sort: d.sort, dir: same ? flipped : defaultDir(d.sort) });
+  }
+  if (t.id === "job-dir") return setJobQuery({ dir: state.jobs.dir === "asc" ? "desc" : "asc" });
+  if (d.clearFilters !== undefined) {
+    for (const id of ["#job-search", "#job-min-score", "#job-status"]) $(id).value = "";
+    return setJobQuery({ q: "", source: "", status: "", minScore: "" });
+  }
+  if (d.goto) {
+    const scope = t.closest("[data-pager]").dataset.pager;
+    if (scope === "jobs") return setJobQuery({ page: Number(d.goto) });
+    state.runsPage = Number(d.goto);
+    return renderRunHistory();
+  }
+  if (d.noteStart) {
+    editingNote = Number(d.noteStart);
+    renderNotes();
+    return $("[data-note-edit] textarea")?.focus();
+  }
+  if (d.noteCancel !== undefined) {
+    editingNote = null;
+    return renderNotes();
+  }
+  if (d.noteDelete) {
+    if (!confirmArmed(t)) return;
+    const jobId = state.kitJob.jobId;
+    try {
+      await api(`/api/notes/${d.noteDelete}`, "DELETE", {});
+      const id = Number(d.noteDelete);
+      state.notes.set(
+        jobId,
+        state.notes.get(jobId).filter((n) => n.id !== id),
+      );
+      renderNotes();
+      syncNoteCount(jobId);
+      toast("Note deleted");
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
   }
   if (t.id === "new-schedule") return openScheduleForm(null);
   if (t.id === "cancel-schedule") {
@@ -1226,15 +1541,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.delete) {
-    if (!t.classList.contains("armed")) {
-      t.classList.add("armed");
-      t.textContent = "Confirm delete";
-      setTimeout(() => {
-        t.classList.remove("armed");
-        t.textContent = "Delete";
-      }, 4000);
-      return;
-    }
+    if (!confirmArmed(t)) return;
     try {
       await api(`/api/schedules/${d.delete}`, "DELETE", {});
       toast("Schedule deleted");
@@ -1248,6 +1555,22 @@ document.addEventListener("click", async (e) => {
 
 document.addEventListener("change", async (e) => {
   const t = e.target;
+  if (t.id === "job-source") return setJobQuery({ source: t.value });
+  if (t.id === "job-status") return setJobQuery({ status: t.value });
+  if (t.id === "job-sort") return setJobQuery({ sort: t.value, dir: defaultDir(t.value) });
+  if (t.dataset.pageSize !== undefined) return setJobQuery({ pageSize: Number(t.value) });
+  if (t.dataset.setStatus) {
+    if (!t.value) return;
+    t.disabled = true;
+    try {
+      await setStatus(t.dataset.setStatus, t.value);
+    } catch (err) {
+      toast(err.message);
+      t.value = "";
+      t.disabled = false;
+    }
+    return;
+  }
   if (t.name === "command") {
     const form = t.form;
     const fields = $("#task-fields", form);
@@ -1279,10 +1602,9 @@ document.addEventListener("change", async (e) => {
 
 document.addEventListener("input", (e) => {
   const t = e.target;
-  if (t.id === "job-search") {
-    state.jobQuery = t.value;
-    renderJobRows();
-  } else if (t.dataset.letter) letters.set(t.dataset.letter, t.value);
+  if (t.id === "job-search") debouncedJobQuery({ q: t.value });
+  else if (t.id === "job-min-score") debouncedJobQuery({ minScore: t.value });
+  else if (t.dataset.letter) letters.set(t.dataset.letter, t.value);
   else if (t.name === "cron" || t.name === "timezone") {
     if (t.name === "cron") {
       const preset = t.form.elements.preset;
@@ -1300,6 +1622,28 @@ document.addEventListener("submit", async (e) => {
   try {
     if (f.id === "launch") {
       await startRun(readTask(f), f.elements.interactive.checked);
+    } else if (f.id === "note-form") {
+      const jobId = state.kitJob.jobId;
+      const note = await api(`/api/jobs/${encodeURIComponent(jobId)}/notes`, "POST", {
+        body: f.elements.body.value,
+      });
+      state.notes.set(jobId, [note, ...(state.notes.get(jobId) ?? [])]);
+      f.reset();
+      renderNotes();
+      syncNoteCount(jobId);
+      toast("Note saved");
+    } else if (f.dataset.noteEdit) {
+      const jobId = state.kitJob.jobId;
+      const note = await api(`/api/notes/${f.dataset.noteEdit}`, "PUT", {
+        body: f.elements.body.value,
+      });
+      state.notes.set(
+        jobId,
+        state.notes.get(jobId).map((n) => (n.id === note.id ? note : n)),
+      );
+      editingNote = null;
+      renderNotes();
+      toast("Note saved");
     } else if (f.id === "answer-form") {
       await answer(f.elements.answer.value);
     } else if (f.id === "schedule-form") {
@@ -1356,9 +1700,15 @@ document.addEventListener("submit", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#sheet").hidden) closeKit();
+  const form = e.target.closest?.("#note-form, [data-note-edit]");
+  if (form && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    form.requestSubmit();
+  }
 });
 $("#sheet-backdrop").addEventListener("click", closeKit);
 
+state.jobs = loadJobQuery();
 window.addEventListener("hashchange", route);
 route();
 refreshSummary();

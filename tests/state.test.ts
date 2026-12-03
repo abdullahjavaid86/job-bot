@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { StateStore } from "../src/store/state.ts";
+import { MatchQuery, StateStore } from "../src/store/state.ts";
 import type { MatchResult } from "../src/types.ts";
 import { job } from "./helpers.ts";
 
@@ -136,7 +136,7 @@ describe("StateStore (SQLite)", () => {
     s.setMatch({ ...verdict("b", 65, "skip"), rateCheck: "fail" });
     expect(s.pendingApplications(70)).toEqual([]);
     expect(s.pendingApplications(60).map((x) => x.id)).toEqual(["a"]);
-    const listing = s.listMatches(60);
+    const listing = s.queryMatches(60, MatchQuery.parse({})).items;
     expect(listing.map((m) => [m.jobId, m.qualifies, m.applicationStatus])).toEqual([
       ["a", true, null],
       ["b", false, null],
@@ -207,5 +207,142 @@ describe("StateStore (SQLite)", () => {
       "UPDATE jobs SET work_mode = 'spaceship'",
     );
     expect(() => s.getJob("t:1")).toThrow();
+  });
+});
+
+const q = (over: Record<string, unknown> = {}) => MatchQuery.parse(over);
+const ids = (r: { items: Array<{ jobId: string }> }) => r.items.map((m) => m.jobId);
+const seed = () => {
+  const s = new StateStore(tmp());
+  s.upsertJobs([
+    job({
+      id: "a",
+      title: "React Developer",
+      company: "Zeta",
+      source: "remotive",
+      applicants: 5,
+    }),
+    job({
+      id: "b",
+      title: "Node Engineer",
+      company: "alpha",
+      source: "jobicy",
+      applicants: null,
+    }),
+    job({ id: "c", title: "100% Remote QA", company: "Mid", source: "remotive", applicants: 40 }),
+    job({ id: "d", title: "Laravel_Dev", company: "Beta", source: "jobicy", applicants: 12 }),
+  ]);
+  s.setMatch(verdict("a", 90));
+  s.setMatch({ ...verdict("b", 75), estimatedHourlyUsd: null });
+  s.setMatch({ ...verdict("c", 60), eligible: false });
+  s.setMatch(verdict("d", 85));
+  s.recordApplication({
+    jobId: "d",
+    status: "applied",
+    at: "2026-01-01T00:00:00Z",
+    method: "manual",
+    notes: "sent",
+    screenshot: null,
+    coverLetterPath: null,
+  });
+  return s;
+};
+
+describe("queryMatches", () => {
+  it("filters by view against the current threshold", () => {
+    const s = seed();
+    expect(ids(s.queryMatches(70, q({ view: "queued" })))).toEqual(["a", "b"]);
+    expect(ids(s.queryMatches(80, q({ view: "queued" })))).toEqual(["a"]);
+    expect(ids(s.queryMatches(70, q({ view: "eligible" })))).toEqual(["a", "d", "b"]);
+    expect(ids(s.queryMatches(70, q({ view: "applications" })))).toEqual(["d"]);
+    expect(s.queryMatches(70, q()).total).toBe(4);
+  });
+  it("filters by board, status, and minimum score", () => {
+    const s = seed();
+    expect(ids(s.queryMatches(70, q({ source: "jobicy" })))).toEqual(["d", "b"]);
+    expect(ids(s.queryMatches(70, q({ status: "applied" })))).toEqual(["d"]);
+    expect(ids(s.queryMatches(70, q({ status: "none" })))).toEqual(["a", "b", "c"]);
+    expect(ids(s.queryMatches(70, q({ minScore: 80 })))).toEqual(["a", "d"]);
+    expect(ids(s.queryMatches(70, q({ source: "nowhere" })))).toEqual([]);
+  });
+  it("searches every word across title, company, location, and board", () => {
+    const s = seed();
+    expect(ids(s.queryMatches(70, q({ q: "react" })))).toEqual(["a"]);
+    expect(ids(s.queryMatches(70, q({ q: "ALPHA engineer" })))).toEqual(["b"]);
+    expect(ids(s.queryMatches(70, q({ q: "react alpha" })))).toEqual([]);
+    expect(ids(s.queryMatches(70, q({ q: "jobicy" })))).toEqual(["d", "b"]);
+  });
+  it("treats % and _ in a search as plain characters", () => {
+    const s = seed();
+    expect(ids(s.queryMatches(70, q({ q: "100%" })))).toEqual(["c"]);
+    expect(ids(s.queryMatches(70, q({ q: "%" })))).toEqual(["c"]);
+    expect(ids(s.queryMatches(70, q({ q: "_" })))).toEqual(["d"]);
+  });
+  it("sorts by any column with missing values last in both directions", () => {
+    const s = seed();
+    expect(ids(s.queryMatches(70, q({ sort: "score", dir: "asc" })))).toEqual(["c", "b", "d", "a"]);
+    expect(ids(s.queryMatches(70, q({ sort: "company", dir: "asc" })))).toEqual([
+      "b",
+      "d",
+      "c",
+      "a",
+    ]);
+    expect(ids(s.queryMatches(70, q({ sort: "applicants", dir: "asc" })))).toEqual([
+      "a",
+      "d",
+      "c",
+      "b",
+    ]);
+    expect(ids(s.queryMatches(70, q({ sort: "applicants", dir: "desc" })))).toEqual([
+      "c",
+      "d",
+      "a",
+      "b",
+    ]);
+    expect(ids(s.queryMatches(70, q({ sort: "pay", dir: "desc" })))).toEqual(["a", "d", "c", "b"]);
+    expect(ids(s.queryMatches(70, q({ sort: "status", dir: "asc" })))[0]).toBe("d");
+  });
+  it("pages with a total that ignores the page", () => {
+    const s = seed();
+    const page2 = s.queryMatches(70, q({ limit: 3, offset: 3 }));
+    expect([ids(page2), page2.total]).toEqual([["c"], 4]);
+    expect(s.queryMatches(70, q({ limit: 3, offset: 9 })).items).toEqual([]);
+  });
+  it("rejects sort columns and views it does not know", () => {
+    expect(MatchQuery.safeParse({ sort: "j.id; DROP TABLE jobs" }).success).toBe(false);
+    expect(MatchQuery.safeParse({ view: "mine" }).success).toBe(false);
+    expect(MatchQuery.safeParse({ limit: 0 }).success).toBe(false);
+  });
+  it("lists the boards that have scored jobs", () => {
+    expect(seed().matchSources()).toEqual(["jobicy", "remotive"]);
+  });
+});
+
+describe("notes", () => {
+  it("adds, lists newest first, edits, counts, and deletes notes per job", () => {
+    const s = new StateStore(tmp());
+    s.upsertJobs([job({ id: "a" }), job({ id: "b" })]);
+    s.setMatch(verdict("a", 90));
+    const first = s.addNote("a", "Called the recruiter")!;
+    const second = s.addNote("a", "Pay is $50/h")!;
+    s.addNote("b", "other job");
+    expect(s.listNotes("a").map((n) => n.body)).toEqual(["Pay is $50/h", "Called the recruiter"]);
+    expect(first).toMatchObject({ jobId: "a", body: "Called the recruiter" });
+    expect(first.createdAt).toBe(first.updatedAt);
+
+    expect(s.updateNote(first.id, "Called the recruiter, follow up Friday")?.body).toBe(
+      "Called the recruiter, follow up Friday",
+    );
+    expect(s.updateNote(9999, "x")).toBeUndefined();
+    expect(s.queryMatches(70, MatchQuery.parse({})).items[0]?.noteCount).toBe(2);
+
+    expect(s.deleteNote(second.id)).toBe(true);
+    expect(s.deleteNote(second.id)).toBe(false);
+    expect(s.listNotes("a").map((n) => n.id)).toEqual([first.id]);
+  });
+  it("refuses notes for unknown jobs", () => {
+    const s = new StateStore(tmp());
+    expect(s.addNote("missing", "hello")).toBeUndefined();
+    expect(s.listNotes("missing")).toEqual([]);
   });
 });

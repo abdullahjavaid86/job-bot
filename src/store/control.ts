@@ -225,14 +225,18 @@ export class ControlStore {
     return row ? String(row.log) : undefined;
   }
 
-  listRuns(limit = 50): RunRecord[] {
+  listRuns(limit = 50, offset = 0): RunRecord[] {
     return (
       this.db
         .prepare(
-          "SELECT id, trigger, schedule_id, task, status, started_at, ended_at, exit_code FROM runs ORDER BY id DESC LIMIT ?",
+          "SELECT id, trigger, schedule_id, task, status, started_at, ended_at, exit_code FROM runs ORDER BY id DESC LIMIT ? OFFSET ?",
         )
-        .all(limit) as Row[]
+        .all(limit, offset) as Row[]
     ).map(rowToRun);
+  }
+
+  countRuns(): number {
+    return Number((this.db.prepare("SELECT COUNT(*) n FROM runs").get() as Row).n);
   }
 
   lastRunForSchedule(scheduleId: number): RunRecord | undefined {
