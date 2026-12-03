@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Job bot</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="rail" aria-label="Sections">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">Job bot</span>
+        </div>
+        <a href="#/overview" data-nav="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 13h6V4H4zm0 7h6v-5H4zm10 0h6v-9h-6zm0-16v5h6V4z" />
+          </svg>
+          <span>Overview</span>
+        </a>
+        <a href="#/jobs" data-nav="jobs">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M9 4h6a2 2 0 0 1 2 2v1h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h3V6a2 2 0 0 1 2-2zm0 3h6V6H9z"
+            />
+          </svg>
+          <span>Jobs</span>
+        </a>
+        <a href="#/runs" data-nav="runs">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+          <span>Runs</span>
+          <span class="live-dot" id="live-dot" hidden></span>
+        </a>
+        <a href="#/schedules" data-nav="schedules">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zm-1 4v6l5 3 .9-1.6-3.9-2.3V7z" />
+          </svg>
+          <span>Schedules</span>
+        </a>
+        <a href="#/settings" data-nav="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M4 6h10v2H4zm12 0h4v2h-4v1.5h-2v-5h2zM4 16h4v2H4zm6-1.5h2V16h8v2h-8v1.5h-2zM4 11h12v2H4zm14-1.5h2v5h-2z"
+            />
+          </svg>
+          <span>Settings</span>
+        </a>
+      </nav>
+
+      <main id="main" tabindex="-1">
+        <div class="ask-banner" id="ask-banner" role="alert" hidden></div>
+        <div id="view"></div>
+      </main>
+    </div>
+
+    <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+    <aside
+      class="sheet"
+      id="sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sheet-title"
+      hidden
+    ></aside>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

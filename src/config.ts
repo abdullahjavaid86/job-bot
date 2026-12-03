@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-export type Provider = "anthropic" | "ollama";
+type Provider = "anthropic" | "ollama";
 
 export const DEFAULT_MODEL: Record<Provider, string> = {
   anthropic: "claude-opus-5",

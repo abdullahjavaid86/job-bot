@@ -8,25 +8,31 @@ import type { ButtonInfo, FieldInfo, FormPlan } from "../src/apply/formFiller.ts
 import { closeBrowser } from "../src/browser.ts";
 import type { StructuredRequest } from "../src/llm/types.ts";
 import { DEFAULT_CRITERIA } from "../src/types.ts";
+import { renderCvPdf } from "../src/cv/tailor.ts";
+import type { CvDocument } from "../src/cv/document.ts";
 import type { z } from "zod";
-import { fakeLLM, job, testProfile } from "./helpers.ts";
+import { fakeLLM, job, testCv, testProfile } from "./helpers.ts";
 
-const page = (withCoverLetter: boolean) => `<!doctype html><html><body>
+const page = (withCoverLetter: boolean, withResume = false) => `<!doctype html><html><body>
 <h1>Apply</h1>
 <label for="name">Full name</label><input id="name" name="name">
 ${withCoverLetter ? `<label for="cl">Cover letter</label><textarea id="cl"></textarea>` : ""}
+${withResume ? `<label for="cv">Resume</label><input id="cv" type="file"><p id="uploaded"></p>` : ""}
 <button type="button" onclick="document.body.innerHTML='<p>Thank you for applying!</p>'">Submit application</button>
 </body></html>`;
 
 let dir: string;
 let plainUrl: string;
 let letterUrl: string;
+let resumeUrl: string;
 
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobbot-apply-"));
   fs.writeFileSync(path.join(dir, "cv.pdf"), "%PDF-1.4 fake");
   fs.writeFileSync(path.join(dir, "plain.html"), page(false));
   fs.writeFileSync(path.join(dir, "letter.html"), page(true));
+  fs.writeFileSync(path.join(dir, "resume.html"), page(false, true));
+  resumeUrl = pathToFileURL(path.join(dir, "resume.html")).href;
   plainUrl = pathToFileURL(path.join(dir, "plain.html")).href;
   letterUrl = pathToFileURL(path.join(dir, "letter.html")).href;
 });
@@ -49,7 +55,9 @@ function formPlan(req: StructuredRequest<z.ZodType>, unanswered: string[] = []):
     fieldActions: fields.map((f) =>
       f.label === "Cover letter"
         ? { fieldId: f.id, action: "fill_cover_letter", value: "" }
-        : { fieldId: f.id, action: "fill", value: "Ada Khan" },
+        : f.kind === "file"
+          ? { fieldId: f.id, action: "upload_cv", value: "" }
+          : { fieldId: f.id, action: "fill", value: "Ada Khan" },
     ),
     nextButtonId: buttons.find((b) => b.text === "Submit application")!.id,
     nextButtonIsFinalSubmit: true,
@@ -69,7 +77,7 @@ const loginPlan: FormPlan = {
 
 function setup(
   url: string,
-  plans: Array<(req: StructuredRequest<z.ZodType>) => FormPlan>,
+  plans: Array<(req: StructuredRequest<z.ZodType>) => FormPlan | CvDocument>,
   answers: string[],
   over: Partial<ApplyOptions> = {},
 ) {
@@ -83,6 +91,7 @@ function setup(
     dataDir: dir,
     headless: true,
     cvPath: path.join(dir, "cv.pdf"),
+    tailorCv: false,
     auto: false,
     interactive: true,
     ask: async (q) => {
@@ -186,6 +195,7 @@ describe("applyToJob AI-training checks", () => {
         dataDir: dir,
         headless: true,
         cvPath: path.join(dir, "cv.pdf"),
+        tailorCv: false,
         auto: true,
         interactive: false,
       },
@@ -216,5 +226,43 @@ describe("applyToJob cover letter", () => {
     expect(t.fake.textCalls).toHaveLength(1);
     expect(rec.coverLetterPath).not.toBeNull();
     expect(fs.readFileSync(rec.coverLetterPath!, "utf8")).toMatch(/^Hi Acme team,/);
+  });
+});
+
+describe("applyToJob tailored CV", () => {
+  it("uploads a CV tailored to the job when the form asks for one", async () => {
+    await renderCvPdf(testCv, path.join(dir, "cv.pdf"));
+    const t = setup(
+      resumeUrl,
+      [formPlan, () => testCv, () => ({ ...testCv, summary: "Tailored." })],
+      ["y"],
+      {
+        tailorCv: true,
+      },
+    );
+    const rec = await t.run();
+    expect(rec.status).toBe("applied");
+    expect(rec.notes).not.toContain("tailored CV failed");
+    expect(t.fake.structuredCalls).toHaveLength(3);
+    const tailored = path.join(dir, "cvs");
+    const files = fs.readdirSync(tailored, { recursive: true }).map(String);
+    expect(files.some((f) => f.endsWith("Ada-Khan-CV.pdf"))).toBe(true);
+  });
+
+  it("falls back to the original CV when tailoring fails, and says so", async () => {
+    const t = setup(
+      resumeUrl,
+      [
+        formPlan,
+        () => {
+          throw new Error("model down");
+        },
+      ],
+      ["y"],
+      { tailorCv: true },
+    );
+    const rec = await t.run();
+    expect(rec.status).toBe("applied");
+    expect(rec.notes).toContain("tailored CV failed, uploaded the original: model down");
   });
 });

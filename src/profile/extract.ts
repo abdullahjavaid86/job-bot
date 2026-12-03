@@ -28,7 +28,7 @@ export function inputsHash(cvBytes: Buffer, instructions: string): string {
     .digest("hex");
 }
 
-async function pdfToText(bytes: Buffer): Promise<string> {
+export async function pdfToText(bytes: Buffer): Promise<string> {
   const parser = new PDFParse({ data: bytes });
   try {
     return (await parser.getText()).text.trim();
@@ -43,7 +43,7 @@ const SYSTEM = `You extract a structured candidate profile from a CV and a set o
 
 Rules:
 - Use only facts present in the CV. Never invent employers, dates, degrees, or contact details. Use an empty string for anything missing.
-- searchKeywords: 6-12 short job-board queries a recruiter would type for this person (e.g. "react developer", "full stack engineer", "node.js"). Base them on the CV's strongest, most recent skills and titles.
+- searchKeywords: 6-15 short job-board queries a recruiter would type for this person (e.g. "react developer", "full stack engineer", "node.js"). Base them on the CV's strongest, most recent skills and titles.
 - targetRoles: job titles this candidate should realistically apply for.
 - Criteria come from the instructions. Where the instructions are silent, keep the provided defaults exactly. Interpret money as USD unless another currency is stated; convert "per month"/"per year" figures to an hourly floor (÷173 / ÷2080).
 - employmentTypes vocabulary: full_time, part_time, contract, freelance, internship. workModes vocabulary: remote, hybrid, onsite.

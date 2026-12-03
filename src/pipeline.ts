@@ -7,7 +7,8 @@ import { prefilter } from "./filter/prefilter.ts";
 import { createLLM } from "./llm/index.ts";
 import type { LLM } from "./llm/types.ts";
 import { log } from "./log.ts";
-import { ask } from "./prompt.ts";
+import { ask, canAsk } from "./prompt.ts";
+import { ensureTailoredCv } from "./cv/tailor.ts";
 import { applyToJob } from "./apply/applier.ts";
 import { matchJobs } from "./match/matcher.ts";
 import { extractProfile, findCv, inputsHash, readInstructions } from "./profile/extract.ts";
@@ -88,6 +89,9 @@ export async function ensureProfile(
   return { profile, criteria, cvPath };
 }
 
+/** Each term is one request per job board, so the list is capped. */
+export const MAX_SEARCH_KEYWORDS = 15;
+
 export interface SearchOptions {
   sources?: string[];
   includeBrowser: boolean;
@@ -117,7 +121,7 @@ export async function search(
 ): Promise<Job[]> {
   const keywords = (criteria.keywords.length ? criteria.keywords : profile.searchKeywords).slice(
     0,
-    8,
+    MAX_SEARCH_KEYWORDS,
   );
   const sources = selectSources(
     opts.sources,
@@ -180,6 +184,7 @@ export async function match(
 
 export interface ApplyRunOptions {
   auto: boolean;
+  tailorCv: boolean;
   max?: number;
 }
 
@@ -197,18 +202,21 @@ export async function apply(
     log.info("apply: nothing pending");
     return;
   }
-  const interactive = !opts.auto && !rt.config.headless && process.stdin.isTTY === true;
+  const interactive = !opts.auto && !rt.config.headless && canAsk();
   log.info(
     `apply: ${pending.length} job(s), mode=${opts.auto ? "AUTO SUBMIT" : interactive ? "review (asks before each submit)" : "review (stops before submit)"}`,
   );
   let leftOpen = 0;
   for (const job of pending) {
     log.info(`apply: ${job.title} @ ${job.company} — ${job.applyUrl ?? job.url}`);
+    const verdict = rt.store.getMatch(job.id);
     const rec = await applyToJob(rt.llm, profile, criteria, job, {
       model: rt.config.model,
       dataDir: rt.config.dataDir,
       headless: rt.config.headless,
       cvPath,
+      tailorCv: opts.tailorCv,
+      ...(verdict ? { match: verdict } : {}),
       auto: opts.auto,
       interactive,
     });
@@ -223,4 +231,49 @@ export async function apply(
   if (interactive && leftOpen > 0)
     await ask(`apply: ${leftOpen} tab(s) left open for you. Press Enter to close the browser. `);
   await closeBrowser();
+}
+
+export interface CvRunOptions {
+  /** Specific job ids; when empty, the top queued jobs. */
+  jobIds: string[];
+  max?: number;
+  regenerate: boolean;
+}
+
+/** Write tailored CVs ahead of applying, e.g. for jobs you will apply to by hand. */
+export async function tailorCvs(
+  rt: Runtime,
+  criteria: Criteria,
+  cvPath: string,
+  opts: CvRunOptions,
+): Promise<void> {
+  const jobs = opts.jobIds.length
+    ? opts.jobIds.map((id) => {
+        const job = rt.store.getJob(id);
+        if (!job) throw new Error(`Unknown job id ${id}`);
+        return job;
+      })
+    : rt.store.pendingApplications(criteria.minMatchScore).slice(0, opts.max ?? 5);
+  if (jobs.length === 0) {
+    log.info("cv: no queued jobs to tailor for");
+    return;
+  }
+  log.info(`cv: tailoring ${jobs.length} CV(s) with ${rt.config.model}`);
+  for (const job of jobs) {
+    try {
+      const verdict = rt.store.getMatch(job.id);
+      const { pdfPath } = await ensureTailoredCv({
+        llm: rt.llm,
+        model: rt.config.model,
+        cvPath,
+        dataDir: rt.config.dataDir,
+        job,
+        ...(verdict ? { match: verdict } : {}),
+        regenerate: opts.regenerate,
+      });
+      log.info(`  ${job.title} @ ${job.company} → ${pdfPath}`);
+    } catch (err) {
+      log.warn(`  ${job.title} @ ${job.company}: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
 }

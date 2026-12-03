@@ -49,7 +49,7 @@ export const Profile = z.object({
   education: z.array(Education),
   languages: z.array(z.string()),
   targetRoles: z.array(z.string()).describe("Job titles this person should search for"),
-  searchKeywords: z.array(z.string()).describe("6-12 short search queries for job boards"),
+  searchKeywords: z.array(z.string()).describe("6-15 short search queries for job boards"),
 });
 export type Profile = z.infer<typeof Profile>;
 

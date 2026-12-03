@@ -42,3 +42,11 @@ export function selectSources(
     );
   return picked;
 }
+
+/** Source names for pickers; building the browser sources has no side effects. */
+export function sourceCatalog(): Array<{ name: string; needsBrowser: boolean }> {
+  return allSources({ dataDir: "", headless: true }).map((s) => ({
+    name: s.name,
+    needsBrowser: s.needsBrowser === true,
+  }));
+}

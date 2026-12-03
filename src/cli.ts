@@ -8,6 +8,7 @@ import { DEFAULT_MODEL, loadConfig, loadDotenv, parseProvider } from "./config.t
 import { log } from "./log.ts";
 import { startDashboard } from "./dashboard/server.ts";
 import { ensureCoverLetter } from "./apply/coverLetter.ts";
+import { ensureTailoredCv } from "./cv/tailor.ts";
 import {
   apply,
   createRuntime,
@@ -16,11 +17,17 @@ import {
   loadProfile,
   match,
   search,
+  tailorCvs,
 } from "./pipeline.ts";
+import { findCv } from "./profile/extract.ts";
 import { renderReport } from "./report.ts";
+import { acquireLock } from "./runner/lock.ts";
+import { RunManager } from "./runner/runs.ts";
+import { Scheduler } from "./runner/scheduler.ts";
+import type { RunSettings } from "./runner/tasks.ts";
+import { ControlStore } from "./store/control.ts";
 import { StateStore } from "./store/state.ts";
 import { createLLM } from "./llm/index.ts";
-import type { LLM } from "./llm/types.ts";
 
 const splitList = (v: string) =>
   v
@@ -28,9 +35,30 @@ const splitList = (v: string) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+/** Commands that use the browser profile, the model, or the database; read-only ones are not listed. */
+const LOCKED_COMMANDS = new Set(["profile", "search", "match", "apply", "run", "cv"]);
+
+/** --tailor-cv / --no-tailor-cv win; otherwise the dashboard's setting. */
+function tailorCvDefault(dataDir: string, flag: boolean | undefined): boolean {
+  if (flag !== undefined) return flag;
+  const control = new ControlStore(dataDir);
+  try {
+    return control.getSettings().tailorCv;
+  } finally {
+    control.close();
+  }
+}
+
 async function main(): Promise<void> {
   loadDotenv(path.resolve(process.cwd(), ".env"));
   const config = loadConfig();
+  // The dashboard stops runs with SIGTERM; close Chromium instead of leaving it orphaned.
+  process.once("SIGTERM", () => {
+    log.warn("stopping: closing the browser");
+    void closeBrowser()
+      .catch(() => null)
+      .finally(() => process.exit(143));
+  });
   const program = new Command()
     .name("jobbot")
     .description(
@@ -43,7 +71,9 @@ async function main(): Promise<void> {
       `model id (default: ${DEFAULT_MODEL.anthropic} / ${DEFAULT_MODEL.ollama})`,
     )
     .option("--ollama-host <url>", "Ollama server URL", config.ollamaHost)
-    .hook("preAction", (cmd) => {
+    .hook("preAction", (cmd, action) => {
+      // One bot run at a time, whether started here, in another terminal, or from the dashboard.
+      if (LOCKED_COMMANDS.has(action.name())) acquireLock(config.dataDir, action.name());
       const o = cmd.opts<{
         headless: boolean;
         provider: "anthropic" | "ollama";
@@ -100,13 +130,33 @@ async function main(): Promise<void> {
     .description("Apply to recommended jobs (fills forms; stops before submit unless --auto)")
     .option("--auto", "submit applications without stopping for review", false)
     .option("--max <n>", "max applications this run", (v) => Number.parseInt(v, 10))
-    .action(async (o: { auto: boolean; max?: number }) => {
+    .option("--tailor-cv", "upload a CV tailored to each job (default: dashboard setting)")
+    .option("--no-tailor-cv", "upload the original CV")
+    .action(async (o: { auto: boolean; max?: number; tailorCv?: boolean }) => {
       const rt = createRuntime(config);
       const { profile, criteria, cvPath } = await ensureProfile(rt);
       await apply(rt, profile, criteria, cvPath, {
         auto: o.auto,
+        tailorCv: tailorCvDefault(config.dataDir, o.tailorCv),
         ...(o.max !== undefined ? { max: o.max } : {}),
       });
+    });
+
+  program
+    .command("cv")
+    .description("Write CVs tailored to specific jobs, or to the top queued jobs")
+    .argument("[jobIds...]", "job ids (default: top queued jobs)")
+    .option(
+      "--max <n>",
+      "how many queued jobs when no ids are given",
+      (v) => Number.parseInt(v, 10),
+      5,
+    )
+    .option("-f, --force", "rewrite CVs that already exist", false)
+    .action(async (jobIds: string[], o: { max: number; force: boolean }) => {
+      const rt = createRuntime(config);
+      const { criteria, cvPath } = await ensureProfile(rt);
+      await tailorCvs(rt, criteria, cvPath, { jobIds, max: o.max, regenerate: o.force });
     });
 
   program
@@ -118,6 +168,8 @@ async function main(): Promise<void> {
     .option("--auto", "submit applications without stopping for review", false)
     .option("--max <n>", "max applications this run", (v) => Number.parseInt(v, 10))
     .option("--no-apply", "stop after matching")
+    .option("--tailor-cv", "upload a CV tailored to each job (default: dashboard setting)")
+    .option("--no-tailor-cv", "upload the original CV")
     .action(
       async (o: {
         sources?: string[];
@@ -126,6 +178,7 @@ async function main(): Promise<void> {
         auto: boolean;
         max?: number;
         apply: boolean;
+        tailorCv?: boolean;
       }) => {
         const rt = createRuntime(config);
         const { profile, criteria, cvPath } = await ensureProfile(rt);
@@ -138,6 +191,7 @@ async function main(): Promise<void> {
         if (o.apply)
           await apply(rt, profile, criteria, cvPath, {
             auto: o.auto,
+            tailorCv: tailorCvDefault(config.dataDir, o.tailorCv),
             ...(o.max !== undefined ? { max: o.max } : {}),
           });
         else await closeBrowser();
@@ -159,23 +213,41 @@ async function main(): Promise<void> {
 
   program
     .command("dashboard")
-    .description("Local web dashboard to browse scored jobs and change application statuses")
+    .description("Local web dashboard: jobs, runs with live logs, schedules, and settings")
     .option("--port <n>", "port on 127.0.0.1", (v) => Number.parseInt(v, 10), 4310)
     .action(async (o: { port: number }) => {
       const store = new StateStore(config.dataDir);
-      let llm: LLM | null = null;
+      const control = new ControlStore(config.dataDir);
+      const orphaned = control.failOrphanedRuns();
+      if (orphaned)
+        log.warn(`dashboard: marked ${orphaned} unfinished run(s) from last time as failed`);
+      const runs = new RunManager({ control, cwd: process.cwd(), dataDir: config.dataDir });
+      const scheduler = new Scheduler(control, runs);
+      scheduler.reload();
+      // Letters and CVs written from the dashboard use the provider and model from its settings.
+      const llmFor = (s: RunSettings) => ({
+        llm: createLLM({ ...config, provider: s.provider }),
+        model: s.model.trim() || DEFAULT_MODEL[s.provider],
+      });
+      const needProfile = () => {
+        const saved = loadProfile(config.dataDir);
+        if (!saved) throw new Error("No profile yet; run “Read CV” first.");
+        return saved;
+      };
       const server = await startDashboard({
         store,
+        control,
+        runs,
+        scheduler,
         dataDir: config.dataDir,
         minScore: () => loadCriteria(config.dataDir).minMatchScore,
         profile: () => loadProfile(config.dataDir)?.profile ?? null,
         coverLetter: async (job, regenerate) => {
-          const saved = loadProfile(config.dataDir);
-          if (!saved) throw new Error("No profile yet; run `pnpm jobbot profile` first.");
-          llm ??= createLLM(config);
+          const saved = needProfile();
+          const { llm, model } = llmFor(control.getSettings());
           return ensureCoverLetter(
             llm,
-            config.model,
+            model,
             saved.profile,
             saved.criteria,
             job,
@@ -183,12 +255,37 @@ async function main(): Promise<void> {
             regenerate,
           );
         },
+        tailoredCv: async (job, regenerate) => {
+          needProfile();
+          const cvPath = findCv(process.cwd());
+          if (!cvPath) throw new Error("No CV found. Put your CV at ./cv.pdf or ./resume.pdf");
+          const { llm, model } = llmFor(control.getSettings());
+          const verdict = store.getMatch(job.id);
+          return ensureTailoredCv({
+            llm,
+            model,
+            cvPath,
+            dataDir: config.dataDir,
+            job,
+            ...(verdict ? { match: verdict } : {}),
+            regenerate,
+          });
+        },
         port: o.port,
       });
-      log.info(`dashboard: http://127.0.0.1:${server.port}  (Ctrl+C to stop)`);
+      log.info(
+        `dashboard: http://127.0.0.1:${server.port}  (Ctrl+C to stop; schedules run while this is open)`,
+      );
       await new Promise<void>((resolve) => process.once("SIGINT", () => resolve()));
+      scheduler.stopAll();
+      const active = runs.activeRun();
+      if (active) {
+        runs.stop(active.id);
+        await runs.wait(active.id);
+      }
       server.close();
       store.close();
+      control.close();
     });
 
   await program.parseAsync(process.argv);

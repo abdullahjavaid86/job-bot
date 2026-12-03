@@ -7,6 +7,8 @@ import { trainingGigReason, trainingGigSignals } from "../filter/trainingGig.ts"
 import { log } from "../log.ts";
 import { ask as terminalAsk } from "../prompt.ts";
 import type { ApplicationRecord, ApplicationStatus, Criteria, Job, Profile } from "../types.ts";
+import { ensureTailoredCv } from "../cv/tailor.ts";
+import type { MatchResult } from "../types.ts";
 import { ensureCoverLetter, slug } from "./coverLetter.ts";
 import { SUCCESS_RE, clickButton, executeActions, inventory, planStep } from "./formFiller.ts";
 
@@ -15,6 +17,10 @@ export interface ApplyOptions {
   dataDir: string;
   headless: boolean;
   cvPath: string;
+  /** Upload a CV tailored to this job (falls back to the original if tailoring fails). */
+  tailorCv: boolean;
+  /** The job's match verdict, used to steer CV tailoring. */
+  match?: Pick<MatchResult, "strengths" | "gaps">;
   /** Submit without stopping for review. */
   auto: boolean;
   /**
@@ -72,6 +78,7 @@ export async function applyToJob(
     );
   }
 
+  const problems: string[] = [];
   const gig = trainingGigSignals(job);
   if (gig) return record("skipped", `Skipped: ${trainingGigReason(gig)}.`);
 
@@ -81,12 +88,37 @@ export async function applyToJob(
     return cl;
   };
 
+  let uploadCv: string | null = null;
+  const cv = async () => {
+    if (uploadCv) return uploadCv;
+    uploadCv = opts.cvPath;
+    if (opts.tailorCv) {
+      try {
+        uploadCv = (
+          await ensureTailoredCv({
+            llm,
+            model: opts.model,
+            cvPath: opts.cvPath,
+            dataDir: opts.dataDir,
+            job,
+            ...(opts.match ? { match: opts.match } : {}),
+          })
+        ).pdfPath;
+        log.info(`  tailored CV: ${uploadCv}`);
+      } catch (err) {
+        const msg = `tailored CV failed, uploaded the original: ${(err as Error).message.split("\n")[0]}`;
+        problems.push(msg);
+        log.warn(`  ${msg}`);
+      }
+    }
+    return uploadCv;
+  };
+
   let page = await newPage(opts.dataDir, opts.headless);
   const shot = (name: string) =>
     screenshot(page, path.join(opts.dataDir, "screenshots"), `${slug(job.id)}-${name}`);
   const history: string[] = [];
   const unanswered = new Set<string>();
-  const problems: string[] = [];
 
   const walk = async (): Promise<ApplicationRecord> => {
     await page.goto(job.applyUrl ?? job.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
@@ -144,9 +176,7 @@ export async function applyToJob(
           break;
       }
 
-      problems.push(
-        ...(await executeActions(page, plan, inv, { cvPath: opts.cvPath, coverLetter })),
-      );
+      problems.push(...(await executeActions(page, plan, inv, { cv, coverLetter })));
       history.push(
         `step ${step}: ${plan.fieldActions.filter((a) => a.action !== "skip").length} fields, ${plan.pageState}, clicked "${inv.buttons.find((b) => b.id === plan.nextButtonId)?.text ?? "nothing"}"`,
       );

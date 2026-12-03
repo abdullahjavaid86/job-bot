@@ -96,7 +96,7 @@ describe("form filler against a real page", () => {
     };
     let letterCalls = 0;
     const problems = await executeActions(page, plan, inv, {
-      cvPath: path.join(dir, "cv.pdf"),
+      cv: async () => path.join(dir, "cv.pdf"),
       coverLetter: async () => {
         letterCalls++;
         return { path: "unused", text: "Hi team,\n\nThanks,\nAda" };
@@ -136,7 +136,7 @@ describe("form filler against a real page", () => {
       },
       inv,
       {
-        cvPath: "x",
+        cv: () => Promise.reject(new Error("no CV field, so never called")),
         coverLetter: () => Promise.reject(new Error("no cover letter field, so never called")),
       },
     );

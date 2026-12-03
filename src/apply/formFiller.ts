@@ -283,7 +283,8 @@ export async function planStep(
 }
 
 export interface ExecuteOptions {
-  cvPath: string;
+  /** Called only when the form has a CV upload; returns the file to upload. */
+  cv: () => Promise<string>;
   /** Called only when the form has a cover letter field; writes or reuses the letter. */
   coverLetter: () => Promise<{ path: string; text: string }>;
 }
@@ -362,7 +363,7 @@ export async function executeActions(
           await loc.uncheck({ force: true, ...T });
           break;
         case "upload_cv":
-          await loc.setInputFiles(opts.cvPath, T);
+          await loc.setInputFiles(await opts.cv(), T);
           await page.waitForTimeout(1500);
           break;
         case "upload_cover_letter":

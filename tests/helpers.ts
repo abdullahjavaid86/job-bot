@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { LLM, StructuredRequest, TextRequest } from "../src/llm/types.ts";
+import type { CvDocument } from "../src/cv/document.ts";
 import type { Job, Profile } from "../src/types.ts";
 
 export function job(overrides: Partial<Job> = {}): Job {
@@ -72,3 +73,51 @@ export function fakeLLM(script: {
   };
   return { llm, textCalls, structuredCalls };
 }
+
+/** A small CV in the shape of the real one. */
+export const testCv: CvDocument = {
+  name: "Ada Khan",
+  headline: "Tech Team Lead | Senior Full-Stack Engineer | AI Architect",
+  contacts: [
+    { text: "+92 300 0000000", url: "" },
+    { text: "ada@example.com", url: "mailto:ada@example.com" },
+    { text: "LinkedIn Profile", url: "https://linkedin.com/in/ada" },
+  ],
+  summary: "Full-stack engineer leading teams on React and Node.",
+  skills: [
+    { group: "Programming Languages", items: ["JavaScript", "TypeScript", "PHP (Laravel)"] },
+    { group: "Cloud & Databases", items: ["AWS (EC2, Lambda)", "PostgreSQL", "MongoDB"] },
+  ],
+  experience: [
+    {
+      title: "Technical Team Lead",
+      company: "DoLogics",
+      dates: "June 2026 - PRESENT",
+      bullets: ["Leads RAG work.", "Runs AWS deploys."],
+    },
+    {
+      title: "Lead Software Engineer",
+      company: "DevCrew.io",
+      dates: "December 2024 - May 2026",
+      bullets: ["Built microservices."],
+    },
+  ],
+  previousExperience: [{ line: "React Developer @ Maqware (2019 - 2020)", detail: "" }],
+  projectsHeading: "Selected AI & SaaS Projects",
+  projects: [
+    {
+      name: "Maxximus",
+      tagline: "AI-Driven Services Platform",
+      description: "Booking platform with RAG.",
+    },
+    { name: "Mozn", tagline: "Fintech Platform", description: "Banking data and PDF reports." },
+  ],
+  education: [
+    {
+      degree: "BS Computer Science",
+      institution: "University Of Sargodha, Lahore",
+      dates: "Oct 2013 - Nov 2017",
+    },
+  ],
+  extraSections: [],
+};

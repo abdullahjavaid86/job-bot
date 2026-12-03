@@ -137,26 +137,53 @@ automation; use `--browser` and LinkedIn applying at your own risk of account re
 pnpm jobbot dashboard            # http://127.0.0.1:4310
 ```
 
-A local page (no build, no external assets, bound to localhost). At the top, your name, email,
-phone, location and profile links are copy buttons for filling forms by hand. Below that:
+A local web app (no build step, no external assets, bound to 127.0.0.1) that works on desktop
+and phone widths. Keep it open while you want schedules to fire.
 
-- **Needs your review** – every application the bot could not finish (`needs_manual`,
-  `login_required`, `failed`), with the bot's note, the job link, the cover letter, and the
-  screenshot. Buttons change the status: _Mark applied_ (you finished it by hand), _Retry next
-  run_ (sets `failed`, so the next `apply` tries again), _Skip_, _Needs me_. An optional note
-  is appended to the record.
-- **Scored jobs** – every verdict with score, eligibility reason, rate check, applicant count,
-  and whether it currently qualifies for an application at your `minMatchScore`. Filters:
-  queued, eligible, with an application, all. _Apply kit_ on a row without an application
-  opens the points to bring up and the gaps to be ready for, a cover letter you can write,
-  edit, copy or rewrite (saved to `data/cover-letters/` and reused if the bot applies later),
-  the application link, and _I applied_ / _Skip_ buttons that record the outcome so the bot
-  will not apply to it. Writing a letter from the dashboard uses the same provider and model
-  flags as the other commands.
+- **Overview** – your pipeline as a rotating 3D funnel (one particle per job, by stage: seen,
+  filtered out, scored, queued, applied), the applications waiting on you, quick-start buttons,
+  and recent runs.
+- **Jobs** – every scored job with filters and search. _Apply kit_ opens the points to bring
+  up, the gaps to be ready for, a CV tailored to the job, a cover letter you can write, edit,
+  copy or rewrite, your contact details as copy buttons, the application link, and
+  _I applied_ / _Skip_.
+- **Runs** – start any command (full pipeline, read CV, search, score, apply, tailor CVs,
+  report) with its options and watch the live log. When the bot needs a decision (a login,
+  a CAPTCHA, "submit this application?") the question appears here and on every page, with
+  answer buttons. Stop a run at any time; past runs keep their logs.
+- **Schedules** – run any command on a cron timetable (presets or your own expression, with a
+  time zone and a preview of the next runs). Schedules never wait for answers: anything that
+  needs you is left for review. They are stored in `data/jobbot.sqlite`.
+- **Settings** – model provider and model, tailored CVs on or off, hidden browser, and every
+  search criterion from `data/criteria.json`.
+
+Only one bot run goes at a time, wherever it was started. Every command that does work takes
+a lock (`data/run.lock`): the dashboard disables its start buttons and says what is running, a
+schedule that fires during a run is recorded as skipped, and a second terminal command stops
+with a message. `report` and `dashboard` don't need the lock. A lock left by a crashed process
+is reclaimed automatically.
 
 The apply/skip decision is computed from the stored verdict fields against the **current**
-`minMatchScore` in `data/criteria.json`, so lowering the threshold re-qualifies jobs that were
-scored earlier without re-running the model.
+`minMatchScore`, so lowering the threshold re-qualifies jobs that were scored earlier without
+re-running the model.
+
+## Tailored CVs
+
+When a form asks for a CV, the bot uploads one tailored to the job (turn this off in Settings
+or with `--no-tailor-cv`). The first time, your `cv.pdf` is transcribed into
+`data/cv-base.json`; fix anything the transcription got wrong there and your edits are kept
+until the PDF changes. For each job the model reorders and rewords that content for the
+posting, and code then puts back your name, contacts, roles, dates, education, and earlier
+roles from the original and drops any skill, project, or headline part that is not in your CV.
+The result is rendered in your CV's layout (centred name and rule, blue section headings,
+serif body) to `data/cvs/<job>/<Your-Name>-CV.pdf`. If tailoring fails, the original CV is
+uploaded and the application notes say so.
+
+```bash
+pnpm jobbot cv                 # tailored CVs for the top 5 queued jobs
+pnpm jobbot cv linkedin:123    # for specific jobs
+pnpm jobbot cv --force         # rewrite existing ones
+```
 
 ## Data
 
@@ -165,8 +192,12 @@ data/
   profile.json      structured profile extracted from your CV
   criteria.json     search criteria (edit by hand if you like)
   jobbot.sqlite     all jobs seen, prefilter rejections, match verdicts, applications
-                    (tables: jobs, matches, applications, rejected, meta; open it with any SQLite client)
+                    plus dashboard settings, schedules, and run logs
+                    (tables: jobs, matches, applications, rejected, meta, settings, schedules, runs)
   cover-letters/    one tailored cover letter per application
+  cv-base.json      your CV as data (edit to fix the transcription)
+  cvs/              one tailored CV per job
+  run.lock          present while a bot command is running
   screenshots/      review / submitted / error screenshots
   report.md         latest summary
   browser-profile/  persistent Chromium profile (your logins)
