@@ -138,7 +138,36 @@ pnpm jobbot dashboard            # http://127.0.0.1:4310
 ```
 
 A local web app (no build step, no external assets, bound to 127.0.0.1) that works on desktop
-and phone widths. Keep it open while you want schedules to fire.
+and phone widths. Runs and schedules live in the dashboard process, not the browser tab:
+closing the tab changes nothing, but closing the terminal stops them. To keep it going without
+a terminal, run it as a background service.
+
+### Background service: JobBot Node Service (macOS)
+
+```bash
+pnpm jobbot service install              # start now and at every login (--port to change it)
+pnpm jobbot service status               # running? which pid and URL
+pnpm jobbot service uninstall            # stop it and remove it from login
+```
+
+This installs **JobBot Node Service**:
+
+- a small app, `~/Applications/JobBot Node Service.app`, so macOS lists the background item
+  under that name (Login Items, the "background item added" notice) instead of "node".
+  Opening it shows the dashboard in your browser.
+- a launchd agent, `~/Library/LaunchAgents/com.jobbot.node-service.plist`, that runs the
+  dashboard through that app from this folder, restarts it if it crashes, and writes its output
+  to `data/logs/dashboard.log`. The process shows as "JobBot Node Service" in Activity Monitor.
+
+`uninstall` removes both. Stop the terminal dashboard first; both cannot use the same port.
+The service reads `.env` like the terminal does, so keep `ANTHROPIC_API_KEY` there rather than
+only in your shell. It records the current Node path, so run `install` again after switching
+Node versions.
+
+When a run started with "Ask me here" needs a decision (a login, a CAPTCHA, "submit this
+application?"), you get a macOS notification with the question and the dashboard link, so you
+know even with the tab closed. The run waits until you answer, and holds back scheduled runs
+meanwhile. Turn the notification off in Settings.
 
 - **Overview** – your pipeline as a rotating 3D funnel (one particle per job, by stage: seen,
   filtered out, scored, queued, applied), the applications waiting on you, quick-start buttons,
@@ -157,8 +186,9 @@ and phone widths. Keep it open while you want schedules to fire.
 - **Schedules** – run any command on a cron timetable (presets or your own expression, with a
   time zone and a preview of the next runs). Schedules never wait for answers: anything that
   needs you is left for review. They are stored in `data/jobbot.sqlite`.
-- **Settings** – model provider and model, tailored CVs on or off, hidden browser, and every
-  search criterion from `data/criteria.json`.
+- **Settings** – model provider and model, tailored CVs on or off, hidden browser,
+  notifications when a run is waiting for you, and every search criterion from
+  `data/criteria.json`.
 
 Only one bot run goes at a time, wherever it was started. Every command that does work takes
 a lock (`data/run.lock`): the dashboard disables its start buttons and says what is running, a
@@ -201,6 +231,7 @@ data/
   cv-base.json      your CV as data (edit to fix the transcription)
   cvs/              one tailored CV per job
   run.lock          present while a bot command is running
+  logs/             dashboard.log from the background service
   screenshots/      review / submitted / error screenshots
   report.md         latest summary
   browser-profile/  persistent Chromium profile (your logins)

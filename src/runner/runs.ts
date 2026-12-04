@@ -40,6 +40,8 @@ export interface RunManagerOptions {
   dataDir: string;
   /** What to execute; defaults to this project's CLI. Injectable for tests. */
   spawnArgs?: (task: TaskSpec, settings: RunSettings) => { command: string; args: string[] };
+  /** Called when a run starts waiting for an answer, e.g. to notify someone who closed the tab. */
+  onQuestion?: (run: RunRecord, question: string) => void;
 }
 
 const CLI = path.join(import.meta.dirname, "..", "cli.ts");
@@ -107,6 +109,7 @@ export class RunManager {
         live.question = question;
         live.log += `? ${question}\n`;
         emit({ type: "ask", question });
+        this.opts.onQuestion?.(live.record, question);
         return;
       }
       live.log += `${text}\n`;

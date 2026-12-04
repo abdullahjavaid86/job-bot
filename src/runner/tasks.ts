@@ -41,6 +41,8 @@ export const RunSettings = z.object({
   model: z.string().max(200).default("").describe("Empty means the provider's default model"),
   headless: z.boolean().default(false),
   tailorCv: z.boolean().default(true),
+  /** macOS notification when a run is waiting for an answer (logins, CAPTCHAs, submit?). */
+  notify: z.boolean().default(true),
 });
 export type RunSettings = z.infer<typeof RunSettings>;
 

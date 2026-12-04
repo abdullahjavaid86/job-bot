@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import process from "node:process";
 import { Command } from "commander";
 import { closeBrowser } from "./browser.ts";
@@ -25,6 +26,8 @@ import { acquireLock } from "./runner/lock.ts";
 import { RunManager } from "./runner/runs.ts";
 import { Scheduler } from "./runner/scheduler.ts";
 import type { RunSettings } from "./runner/tasks.ts";
+import { macNotify } from "./notify.ts";
+import { LaunchdService, PROCESS_TITLE_ENV, SERVICE_NAME } from "./service.ts";
 import { ControlStore } from "./store/control.ts";
 import { StateStore } from "./store/state.ts";
 import { createLLM } from "./llm/index.ts";
@@ -49,16 +52,17 @@ function tailorCvDefault(dataDir: string, flag: boolean | undefined): boolean {
   }
 }
 
+function launchd(): LaunchdService {
+  if (process.platform !== "darwin")
+    throw new Error(
+      "`jobbot service` uses launchd and only works on macOS. Elsewhere, run `jobbot dashboard` under your own service manager (systemd, pm2, …).",
+    );
+  return new LaunchdService({ home: os.homedir(), uid: process.getuid?.() ?? 0 });
+}
+
 async function main(): Promise<void> {
   loadDotenv(path.resolve(process.cwd(), ".env"));
   const config = loadConfig();
-  // The dashboard stops runs with SIGTERM; close Chromium instead of leaving it orphaned.
-  process.once("SIGTERM", () => {
-    log.warn("stopping: closing the browser");
-    void closeBrowser()
-      .catch(() => null)
-      .finally(() => process.exit(143));
-  });
   const program = new Command()
     .name("jobbot")
     .description(
@@ -72,8 +76,17 @@ async function main(): Promise<void> {
     )
     .option("--ollama-host <url>", "Ollama server URL", config.ollamaHost)
     .hook("preAction", (cmd, action) => {
-      // One bot run at a time, whether started here, in another terminal, or from the dashboard.
-      if (LOCKED_COMMANDS.has(action.name())) acquireLock(config.dataDir, action.name());
+      if (LOCKED_COMMANDS.has(action.name())) {
+        // One bot run at a time, whether started here, in another terminal, or from the dashboard.
+        acquireLock(config.dataDir, action.name());
+        // The dashboard stops runs with SIGTERM; close Chromium instead of leaving it orphaned.
+        process.once("SIGTERM", () => {
+          log.warn("stopping: closing the browser");
+          void closeBrowser()
+            .catch(() => null)
+            .finally(() => process.exit(143));
+        });
+      }
       const o = cmd.opts<{
         headless: boolean;
         provider: "anthropic" | "ollama";
@@ -216,12 +229,29 @@ async function main(): Promise<void> {
     .description("Local web dashboard: jobs, runs with live logs, schedules, and settings")
     .option("--port <n>", "port on 127.0.0.1", (v) => Number.parseInt(v, 10), 4310)
     .action(async (o: { port: number }) => {
+      // Under launchd, show up as the service's name in Activity Monitor and ps, not "node".
+      const title = process.env[PROCESS_TITLE_ENV];
+      if (title) process.title = title;
       const store = new StateStore(config.dataDir);
       const control = new ControlStore(config.dataDir);
       const orphaned = control.failOrphanedRuns();
       if (orphaned)
         log.warn(`dashboard: marked ${orphaned} unfinished run(s) from last time as failed`);
-      const runs = new RunManager({ control, cwd: process.cwd(), dataDir: config.dataDir });
+      let port = o.port;
+      const runs = new RunManager({
+        control,
+        cwd: process.cwd(),
+        dataDir: config.dataDir,
+        // With the tab closed (or the dashboard running as a service) nobody sees the question.
+        onQuestion: (run, question) => {
+          if (process.platform !== "darwin" || !control.getSettings().notify) return;
+          macNotify({
+            title: "JobBot",
+            subtitle: `Run #${run.id} is waiting for you`,
+            message: `Answer at http://127.0.0.1:${port}: ${question}`,
+          });
+        },
+      });
       const scheduler = new Scheduler(control, runs);
       scheduler.reload();
       // Letters and CVs written from the dashboard use the provider and model from its settings.
@@ -273,10 +303,16 @@ async function main(): Promise<void> {
         },
         port: o.port,
       });
+      port = server.port;
       log.info(
-        `dashboard: http://127.0.0.1:${server.port}  (Ctrl+C to stop; schedules run while this is open)`,
+        `dashboard: http://127.0.0.1:${server.port}  (schedules run while this process is up; Ctrl+C stops it)`,
       );
-      await new Promise<void>((resolve) => process.once("SIGINT", () => resolve()));
+      // Ctrl+C in a terminal, SIGTERM from launchd (`jobbot service uninstall`) or `kill`.
+      const signal = await new Promise<string>((resolve) => {
+        process.once("SIGINT", () => resolve("SIGINT"));
+        process.once("SIGTERM", () => resolve("SIGTERM"));
+      });
+      log.info(`dashboard: ${signal}, stopping`);
       scheduler.stopAll();
       const active = runs.activeRun();
       if (active) {
@@ -286,6 +322,63 @@ async function main(): Promise<void> {
       server.close();
       store.close();
       control.close();
+    });
+
+  const service = program
+    .command("service")
+    .description(
+      `Run the dashboard in the background as "${SERVICE_NAME}" (macOS): starts at login, restarts after a crash`,
+    );
+  const logFile = path.join(config.dataDir, "logs", "dashboard.log");
+  service
+    .command("install")
+    .description("Start the dashboard now and at every login; replaces an existing install")
+    .option("--port <n>", "port on 127.0.0.1", (v) => Number.parseInt(v, 10), 4310)
+    .action(async (o: { port: number }) => {
+      await launchd().install({
+        node: process.execPath,
+        cli: path.join(import.meta.dirname, "cli.ts"),
+        cwd: process.cwd(),
+        port: o.port,
+        logFile,
+        // PATH for the browser and child runs. Secrets stay in .env, which the service reads.
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          ...(process.env.JOBBOT_DATA_DIR ? { JOBBOT_DATA_DIR: config.dataDir } : {}),
+        },
+      });
+      log.info(`${SERVICE_NAME}: running in the background at http://127.0.0.1:${o.port}`);
+      log.info(`${SERVICE_NAME}: logs in ${logFile}`);
+      const dotenv = path.resolve(process.cwd(), ".env");
+      const inDotenv =
+        fs.existsSync(dotenv) && /^\s*ANTHROPIC_API_KEY\s*=/m.test(fs.readFileSync(dotenv, "utf8"));
+      if (process.env.ANTHROPIC_API_KEY && !inDotenv)
+        log.warn(
+          `${SERVICE_NAME}: ANTHROPIC_API_KEY comes from your shell, which the service cannot see. Put it in .env.`,
+        );
+    });
+  service
+    .command("uninstall")
+    .description("Stop the background dashboard and remove it from login")
+    .action(() => {
+      log.info(
+        launchd().uninstall()
+          ? `${SERVICE_NAME}: stopped and removed`
+          : `${SERVICE_NAME}: not installed (nothing to remove)`,
+      );
+    });
+  service
+    .command("status")
+    .description("Show whether the background dashboard is running")
+    .action(() => {
+      const s = launchd().status();
+      if (!s.installed && !s.running) return log.info(`${SERVICE_NAME}: not installed`);
+      const where = s.port ? ` at http://127.0.0.1:${s.port}` : "";
+      log.info(
+        s.running
+          ? `${SERVICE_NAME}: running (pid ${s.pid})${where}`
+          : `${SERVICE_NAME}: installed but not running; see ${logFile}`,
+      );
     });
 
   await program.parseAsync(process.argv);

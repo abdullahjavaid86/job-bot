@@ -65,6 +65,21 @@ describe("RunManager", () => {
     expect(control.getRunLog(run.id)).toContain('got "y extra"');
   });
 
+  it("tells onQuestion when a run starts waiting, even with nobody subscribed", async () => {
+    const seen: Array<[number, string]> = [];
+    const notifying = new RunManager({
+      control,
+      cwd: dir,
+      dataDir: dir,
+      spawnArgs: fakeSpawn,
+      onQuestion: (run, question) => seen.push([run.id, question]),
+    });
+    const run = notifying.start(t("apply"), "manual", null, true);
+    await expect.poll(() => seen).toEqual([[run.id, "Submit? [y]"]]);
+    notifying.answer(run.id, "n");
+    await notifying.wait(run.id);
+  });
+
   it("marks non-zero exits failed and keeps output without a trailing newline", async () => {
     const failed = runs.start(t("match"), "manual", null, false);
     expect(await runs.wait(failed.id)).toMatchObject({ status: "failed", exitCode: 3 });

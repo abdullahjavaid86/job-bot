@@ -1352,6 +1352,7 @@ async function viewSettings(view) {
         <label class="field"><span>Model</span><input type="text" name="model" value="${esc(settings.model)}" placeholder="Provider default"></label>
       </div>
       <label class="check"><input type="checkbox" name="tailorCv" ${settings.tailorCv ? "checked" : ""}><span>Upload a CV tailored to each job<small>Off: the bot uploads your original cv.pdf.</small></span></label>
+      <label class="check"><input type="checkbox" name="notify" ${settings.notify ? "checked" : ""}><span>Notify me when a run is waiting for an answer<small>A macOS notification for logins, CAPTCHAs, and "submit this application?", so you know even with this tab closed.</small></span></label>
       <label class="check"><input type="checkbox" name="headless" ${settings.headless ? "checked" : ""}><span>Hide the browser window<small>Runs can't stop for logins or your review when the window is hidden.</small></span></label>
       <div class="row"><button class="primary" type="submit">Save run settings</button></div>
     </form>
@@ -1665,6 +1666,7 @@ document.addEventListener("submit", async (e) => {
         model: f.elements.model.value,
         headless: f.elements.headless.checked,
         tailorCv: f.elements.tailorCv.checked,
+        notify: f.elements.notify.checked,
       });
       toast("Run settings saved");
     } else if (f.id === "criteria-form") {

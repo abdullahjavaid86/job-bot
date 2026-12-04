@@ -586,7 +586,14 @@ export function startDashboard(opts: DashboardOptions): Promise<DashboardHandle>
       const address = server.address();
       // With port 0 the OS picks one; the Host guard needs the real port.
       live.port = typeof address === "object" && address ? address.port : opts.port;
-      resolve({ port: live.port, close: () => server.close() });
+      resolve({
+        port: live.port,
+        close: () => {
+          server.close();
+          // Open live-log streams would otherwise keep the process alive after shutdown.
+          server.closeAllConnections();
+        },
+      });
     });
   });
 }
