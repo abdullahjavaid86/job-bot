@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { appleScriptString, macNotify, notificationScript } from "../src/notify.ts";
+import { appleScriptString, macNotify, notificationScript, waitingNotice } from "../src/notify.ts";
 
 describe("notificationScript", () => {
   it("builds a display notification with title, subtitle, and a sound", () => {
@@ -44,5 +44,20 @@ describe("macNotify", () => {
     expect(calls).toEqual([
       ["osascript", ["-e", notificationScript({ title: "JobBot", message: "Submit?" })]],
     ]);
+  });
+});
+
+describe("waitingNotice", () => {
+  it("names the run and puts the link before the question", () => {
+    expect(waitingNotice(3, 4310, "Submit? [y]", false)).toEqual({
+      title: "JobBot",
+      subtitle: "Run #3 is waiting for you",
+      message: "Answer at http://127.0.0.1:4310: Submit? [y]",
+    });
+  });
+  it("leaves the question out when the dashboard has a password", () => {
+    const n = waitingNotice(3, 4310, "Submit Acme Senior Engineer? [y]", true);
+    expect(n.message).toBe("Answer at http://127.0.0.1:4310");
+    expect(JSON.stringify(n)).not.toContain("Acme");
   });
 });

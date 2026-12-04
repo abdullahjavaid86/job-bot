@@ -40,7 +40,8 @@ pnpm exec playwright install chromium
 cp .env.example .env          # put ANTHROPIC_API_KEY in .env (or run `ant auth login`)
 ```
 
-Put your CV at `./cv.pdf` (or `./resume.pdf`) and edit `instructions.txt`. Plain English is fine:
+Upload your CV as a PDF in the dashboard (Settings → Your CV), or copy it to `./cv.pdf` (or
+`./resume.pdf`). Nothing runs without one. Then edit `instructions.txt`. Plain English is fine:
 
 ```
 Looking for contractual, full time, part time, remote or hybrid roles.
@@ -120,11 +121,32 @@ How the bot keeps local models workable:
 | LinkedIn                                                                           | public guest search + job detail | **yes** ("Over 200 applicants", "Be among the first 25") | Easy Apply or external ATS; needs you logged in                                                          |
 | Indeed                                                                             | Playwright, `--browser`          | not published                                            | Indeed Apply; needs you logged in                                                                        |
 | Toptal                                                                             | Playwright, `--browser`          | not published                                            | listed for information; applying requires joining the Toptal network, so these are always `needs_manual` |
+| Y Combinator (`ycombinator`)                                                       | public role pages + job pages    | not published                                            | YC account: sign in once (Settings → Job sites)                                                          |
+| Hacker News "Who is hiring" (`hackernews`)                                         | Algolia API, newest thread       | not published                                            | the post's first link; often an email, then `needs_manual`                                               |
+| Wellfound (`wellfound`)                                                            | public role pages + job pages    | not published                                            | Wellfound account: sign in once                                                                          |
+| Greenhouse, Lever, Ashby                                                           | public board APIs, per company   | not published                                            | the company's application form; list the companies in Settings → Job sites                               |
+| Adzuna, Jooble, Findwork                                                           | APIs with a free key             | not published                                            | the posting's link; add the keys in Settings → Job sites                                                 |
 
 Only LinkedIn publishes applicant counts, so the "fewer than 50 applicants" rule is enforced
 strictly there. For other portals the count is unknown; the default
 (`applyWhenApplicantsUnknown: true`) lets them through. Set it to `false` in
 `data/criteria.json` to only apply where the count is known.
+
+Sources that need a key or a company list are skipped until they have one (the run log says
+so); naming one in `--sources` before it is set up is an error that says what is missing. YC and
+Wellfound are searched by role page, chosen from your search terms (engineering terms → software,
+frontend, backend, full-stack, DevOps, or mobile pages; design, product, data, marketing, sales).
+Wellfound sometimes answers with a bot check; the run keeps what it already found.
+
+**Signing in.** Settings → Job sites lists YC, Wellfound, LinkedIn, and Indeed. **Sign in** starts
+a run that opens the bot's browser at the site's sign-in page; sign in (two-factor too), press
+**Done**, and the bot checks a members-only page and shows the result. The session lives in the
+bot's browser profile (`data/browser-profile`), like a normal browser; no password is stored.
+From a terminal: `pnpm jobbot login yc` (or `wellfound`, `linkedin`, `indeed`).
+
+**Keys.** Adzuna (developer.adzuna.com), Jooble (jooble.org/api/about), and Findwork
+(findwork.dev/developers) keys are saved in `data/jobbot.sqlite` on this computer, are never sent
+back to the page (it shows only the last 4 characters), and never appear in run logs.
 
 Indeed sits behind Cloudflare and frequently shows a "verify you are human" check to
 automated browsers. The bot waits up to 90 seconds for you to solve it in the window. Toptal
@@ -141,6 +163,34 @@ A local web app (no build step, no external assets, bound to 127.0.0.1) that wor
 and phone widths. Runs and schedules live in the dashboard process, not the browser tab:
 closing the tab changes nothing, but closing the terminal stops them. To keep it going without
 a terminal, run it as a background service.
+
+### CV
+
+Settings has two sections: **General** (your CV, how runs work, what to look for) and
+**Password and security**. General opens with **Your CV**: the current file and an upload button (PDF, 10 MB at most). An
+upload replaces `./cv.pdf`; the next run reads it again, or press **Read CV now**. Until a CV
+exists, every page shows a banner, start buttons are disabled, and schedules are recorded as
+skipped.
+
+### Password and lock
+
+Off by default. Turn it on in Settings → Password and security (`#/settings/security`). With a
+password:
+
+- every new tab asks for it (a reload keeps the tab open);
+- the dashboard locks after 15 minutes without activity (change it, or 0 for never);
+- optionally it locks when you switch to another window or tab, after a short delay;
+- changes to settings, search, schedules, and your CV ask for it again (then not for 5 minutes);
+- the "waiting for you" notification leaves out the question.
+
+While locked, the page holds no data, and hiding the lock screen (for example in developer tools)
+reloads the page. The dashboard also locks while the browser's developer tools are open; set
+`JOBBOT_ALLOW_DEVTOOLS=true` in `.env` to allow them while developing. These two are deterrents: a
+page cannot reliably detect developer tools, and anyone can switch the check off. What actually
+protects the data is the server, which refuses every request from a locked tab.
+
+It locks the dashboard only. The files in `data/`, `.env`, and the `jobbot` terminal commands stay
+open to anyone signed in to your Mac. Forgot it? `pnpm jobbot password reset` removes it.
 
 ### Background service: JobBot Node Service (macOS)
 

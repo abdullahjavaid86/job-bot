@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { StoredAuth } from "../dashboard/auth.ts";
+import { Logins, SourceSettings, type LoginSite, type LoginStatus } from "../sources/settings.ts";
 import { RunSettings, TaskSpec } from "../runner/tasks.ts";
 
 const SCHEMA = `
@@ -37,7 +39,14 @@ export const ScheduleInput = z.object({
   name: z.string().trim().min(1).max(80),
   cron: z.string().trim().min(1).max(120),
   timezone: z.string().trim().max(60).default(""),
-  task: TaskSpec,
+  // Checked, not narrowed: stored schedules still read back as any TaskSpec.
+  task: TaskSpec.superRefine((t, ctx) => {
+    if (t.command === "login")
+      ctx.addIssue({
+        code: "custom",
+        message: "signing in needs you there, so it cannot be scheduled",
+      });
+  }),
   enabled: z.boolean().default(true),
 });
 export type ScheduleInput = z.infer<typeof ScheduleInput>;
@@ -127,6 +136,73 @@ export class ControlStore {
       )
       .run(JSON.stringify(next));
     return next;
+  }
+
+  /** The dashboard password hash and lock policy; null when no password is set. */
+  getAuth(): StoredAuth | null {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = 'auth'").get() as
+      | Row
+      | undefined;
+    if (!row) return null;
+    try {
+      const parsed = StoredAuth.safeParse(JSON.parse(String(row.value)));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  setAuth(value: StoredAuth | null): void {
+    if (!value) {
+      this.db.prepare("DELETE FROM settings WHERE key = 'auth'").run();
+      return;
+    }
+    this.db
+      .prepare(
+        "INSERT INTO settings (key, value) VALUES ('auth', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      )
+      .run(JSON.stringify(StoredAuth.parse(value)));
+  }
+
+  /** A JSON value from the settings table, or undefined when missing or unreadable. */
+  private readJson(key: string): unknown {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as
+      | Row
+      | undefined;
+    if (!row) return undefined;
+    try {
+      return JSON.parse(String(row.value));
+    } catch {
+      return undefined;
+    }
+  }
+
+  private writeJson(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      )
+      .run(key, JSON.stringify(value));
+  }
+
+  /** API keys and company lists for the job sources that need them. */
+  getSourceSettings(): SourceSettings {
+    const parsed = SourceSettings.safeParse(this.readJson("sources") ?? {});
+    return parsed.success ? parsed.data : SourceSettings.parse({});
+  }
+
+  setSourceSettings(value: SourceSettings): void {
+    this.writeJson("sources", SourceSettings.parse(value));
+  }
+
+  /** The last sign-in check per site, written by `jobbot login`. */
+  getLogins(): Logins {
+    const parsed = Logins.safeParse(this.readJson("logins") ?? {});
+    return parsed.success ? parsed.data : {};
+  }
+
+  setLogin(site: LoginSite, status: LoginStatus): void {
+    this.writeJson("logins", { ...this.getLogins(), [site]: status });
   }
 
   listSchedules(): Schedule[] {

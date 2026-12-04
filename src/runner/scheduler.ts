@@ -1,6 +1,6 @@
 import { Cron } from "croner";
 import { log } from "../log.ts";
-import type { ControlStore, RunRecord } from "../store/control.ts";
+import type { ControlStore, RunRecord, Schedule } from "../store/control.ts";
 import { RunBusyError, type RunManager } from "./runs.ts";
 
 export type CronCheck = { ok: true; next: string[] } | { ok: false; error: string };
@@ -27,10 +27,13 @@ export class Scheduler {
 
   private readonly control: ControlStore;
   private readonly runs: RunManager;
+  private readonly blocked: () => string | null;
 
-  constructor(control: ControlStore, runs: RunManager) {
+  /** `blocked` returns why no run may start now (e.g. no CV), or null. */
+  constructor(control: ControlStore, runs: RunManager, blocked: () => string | null = () => null) {
     this.control = control;
     this.runs = runs;
+    this.blocked = blocked;
   }
 
   reload(): void {
@@ -55,26 +58,32 @@ export class Scheduler {
     return this.jobs.get(scheduleId)?.nextRun()?.toISOString() ?? null;
   }
 
-  /** Start the schedule's task now; records a skipped run if another run is going. */
+  /** Start the schedule's task now; records a skipped run if another run is going or runs are blocked. */
   fire(scheduleId: number): RunRecord | undefined {
     const s = this.control.getSchedule(scheduleId);
     if (!s) return undefined;
+    const reason = this.blocked();
+    if (reason) return this.skip(s, reason);
     try {
       const run = this.runs.start(s.task, "schedule", s.id, false);
       log.info(`schedule "${s.name}": started run #${run.id}`);
       return run;
     } catch (err) {
       if (!(err instanceof RunBusyError)) throw err;
-      const skipped = this.control.startRun(s.task, "schedule", s.id, "skipped");
-      this.control.finishRun(
-        skipped.id,
-        "skipped",
-        null,
-        `Skipped at the scheduled time: ${err.message}\n`,
-      );
-      log.warn(`schedule "${s.name}": skipped; ${err.message}`);
-      return this.control.getRun(skipped.id);
+      return this.skip(s, err.message);
     }
+  }
+
+  private skip(s: Schedule, reason: string): RunRecord | undefined {
+    const skipped = this.control.startRun(s.task, "schedule", s.id, "skipped");
+    this.control.finishRun(
+      skipped.id,
+      "skipped",
+      null,
+      `Skipped at the scheduled time: ${reason}\n`,
+    );
+    log.warn(`schedule "${s.name}": skipped; ${reason}`);
+    return this.control.getRun(skipped.id);
   }
 
   stopAll(): void {

@@ -4,11 +4,23 @@ import path from "node:path";
 import { z } from "zod";
 import { coverLetterPath } from "../apply/coverLetter.ts";
 import { tailoredCvPaths } from "../cv/tailor.ts";
+import { CvError, cvStatus, MAX_CV_BYTES, saveCv } from "../profile/extract.ts";
+import {
+  AuthPolicy,
+  hashPassword,
+  LoginThrottle,
+  Password,
+  Sessions,
+  verifyPassword,
+  StoredAuth,
+} from "./auth.ts";
 import { readLock } from "../runner/lock.ts";
 import { RunBusyError, type RunEvent, type RunManager } from "../runner/runs.ts";
 import { checkCron, type Scheduler } from "../runner/scheduler.ts";
 import { TASK_LABELS, TaskSpec } from "../runner/tasks.ts";
 import { sourceCatalog } from "../sources/index.ts";
+import { LOGIN_SITES } from "../login.ts";
+import { applySourcePatch, LoginSite, maskSourceSettings } from "../sources/settings.ts";
 import { ScheduleInput, type ControlStore } from "../store/control.ts";
 import { MatchQuery, type StateStore } from "../store/state.ts";
 import { ApplicationStatus, Criteria, DEFAULT_CRITERIA, type Job, type Profile } from "../types.ts";
@@ -19,6 +31,8 @@ export interface DashboardOptions {
   runs: RunManager;
   scheduler: Scheduler;
   dataDir: string;
+  /** The project folder, where cv.pdf lives. */
+  cvDir: string;
   /** Read on every request so edits to criteria.json apply without a restart. */
   minScore: () => number;
   /** Contact details shown as copy buttons; null until the CV has been read. */
@@ -28,6 +42,10 @@ export interface DashboardOptions {
   /** Returns the job's tailored CV PDF, writing one first if missing or if asked to. */
   tailoredCv: (job: Job, regenerate: boolean) => Promise<{ pdfPath: string }>;
   port: number;
+  /** Let the page be used with browser developer tools open (JOBBOT_ALLOW_DEVTOOLS=true). */
+  allowDevtools?: boolean;
+  /** Clock for session expiry; tests pass a fake one. */
+  now?: () => number;
 }
 
 export interface DashboardHandle {
@@ -42,11 +60,16 @@ const STATIC: Record<string, { file: string; type: string }> = {
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
 };
 
+/** `code` lets the page react (show the lock screen, ask for the password); `extra` joins the body. */
 class HttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly code: string | undefined;
+  readonly extra: Record<string, unknown>;
+  constructor(status: number, message: string, code?: string, extra: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.extra = extra;
   }
 }
 
@@ -78,11 +101,30 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 }
 
 /**
+ * Reads a raw upload of at most `max` bytes. A larger one is read to the end (so the client gets
+ * the answer instead of a reset connection) but not kept.
+ */
+async function readBytes(req: http.IncomingMessage, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size <= max) chunks.push(chunk as Buffer);
+  }
+  if (size > max) throw new HttpError(413, "The CV must be 10 MB or smaller.");
+  return Buffer.concat(chunks);
+}
+
+/** The one route that takes a body other than JSON. */
+const PDF_UPLOAD = { method: "PUT", path: "/api/cv" };
+
+/**
  * The dashboard can start processes, so only this machine's pages may use it: the Host must be
  * the loopback address (blocks DNS rebinding), cross-origin requests are refused, and changes
- * must be JSON (cross-site forms cannot send that without a preflight we never grant).
+ * must be JSON (cross-site forms cannot send that without a preflight we never grant). The CV
+ * upload sends application/pdf, which needs that same preflight.
  */
-function guard(req: http.IncomingMessage, port: number): void {
+function guard(req: http.IncomingMessage, port: number, pathname: string): void {
   const host = req.headers.host ?? "";
   if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`)
     throw new HttpError(403, "dashboard only answers on 127.0.0.1");
@@ -91,8 +133,12 @@ function guard(req: http.IncomingMessage, port: number): void {
     throw new HttpError(403, "cross-origin request refused");
   if (req.method !== "GET" && req.method !== "HEAD") {
     const type = req.headers["content-type"] ?? "";
-    if (!type.startsWith("application/json"))
-      throw new HttpError(415, "send changes as application/json");
+    const pdfAllowed = req.method === PDF_UPLOAD.method && pathname === PDF_UPLOAD.path;
+    if (pdfAllowed ? !type.startsWith("application/pdf") : !type.startsWith("application/json"))
+      throw new HttpError(
+        415,
+        pdfAllowed ? "send the CV as a PDF" : "send changes as application/json",
+      );
   }
 }
 
@@ -129,12 +175,8 @@ type StreamEvent =
   | RunEvent
   | { type: "snapshot"; log: string; question: string | null; run: unknown };
 
-function streamRun(
-  opts: DashboardOptions,
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  id: number,
-): void {
+function streamRun(opts: DashboardOptions, sec: Security, ctx: Ctx, id: number): void {
+  const { req, res } = ctx;
   const snap = opts.runs.snapshot(id);
   if (!snap) throw new HttpError(404, "unknown run");
   res.writeHead(200, {
@@ -153,9 +195,12 @@ function streamRun(
     return;
   }
   const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
+  // Locking the tab must also cut off its live log.
+  const detach = ctx.token ? sec.sessions.attachStream(ctx.token, () => res.end()) : () => {};
   const cleanup = () => {
     clearInterval(ping);
     unsubscribe();
+    detach();
   };
   req.once("close", cleanup);
   res.once("close", cleanup);
@@ -172,9 +217,42 @@ interface Ctx {
   res: http.ServerResponse;
   url: URL;
   params: string[];
+  /** The tab's session token, when it sent one. */
+  token: string | null;
+}
+interface RouteFlags {
+  /** Reachable without unlocking (login and status). */
+  open?: true;
+  /** Needs the password re-entered within the last few minutes when one is set. */
+  sensitive?: true;
+  /** Loaded by the browser itself (links, images, EventSource), so the token comes as `?t=`. */
+  queryToken?: true;
 }
 /** A route returns a body to send as JSON (200), or writes the response itself. */
-type Route = [method: string, path: RegExp, handler: (ctx: Ctx) => unknown];
+type Route = [method: string, path: RegExp, handler: (ctx: Ctx) => unknown, flags?: RouteFlags];
+
+interface Security {
+  sessions: Sessions;
+  throttle: LoginThrottle;
+}
+
+const SENSITIVE: RouteFlags = { sensitive: true };
+
+const PolicyPatch = AuthPolicy.partial().strict();
+const PasswordBody = z.object({ password: z.string().max(200) });
+const ChangePassword = z.object({ current: z.string().max(200).optional(), next: Password });
+const RemovePassword = z.object({ current: z.string().max(200) });
+
+const policyOf = ({ idleMinutes, lockOnBlur, blurGraceSeconds }: StoredAuth): AuthPolicy => ({
+  idleMinutes,
+  lockOnBlur,
+  blurGraceSeconds,
+});
+
+function bearer(req: http.IncomingMessage): string | null {
+  const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization ?? "");
+  return m ? m[1]! : null;
+}
 
 /** The Jobs table's query string: filters and sort from MatchQuery, paged by page number. */
 const MatchPage = MatchQuery.omit({ limit: true, offset: true }).extend({
@@ -197,8 +275,31 @@ const scheduleInput = async (req: http.IncomingMessage) => {
   return input;
 };
 
-function routes(opts: DashboardOptions): Route[] {
+function routes(opts: DashboardOptions, sec: Security): Route[] {
   const { store, control, runs, scheduler } = opts;
+  const { sessions, throttle } = sec;
+  /** Every bot action reads the CV, so none may start without one. */
+  const requireCv = () => {
+    if (!cvStatus(opts.cvDir).present) throw new HttpError(409, "Upload your CV first.", "no_cv");
+  };
+  const requireAuth = () => {
+    const stored = control.getAuth();
+    if (!stored) throw new HttpError(409, "No password is set.");
+    return stored;
+  };
+  /** Checks a typed password against the saved one, counting failures toward the throttle. */
+  const checkPassword = async (stored: StoredAuth, password: string | undefined) => {
+    const wait = throttle.check();
+    if (wait > 0)
+      throw new HttpError(429, `Too many wrong passwords. Try again in ${wait} s.`, "throttled", {
+        retryAfter: wait,
+      });
+    if (password === undefined || !(await verifyPassword(password, stored.hash))) {
+      throttle.fail();
+      throw new HttpError(401, "Wrong password.", "bad_password");
+    }
+    throttle.succeed();
+  };
   const job = (raw: string) => {
     const j = store.getJob(decodeURIComponent(raw));
     if (!j) throw new HttpError(404, "unknown job");
@@ -221,6 +322,92 @@ function routes(opts: DashboardOptions): Route[] {
   };
 
   return [
+    [
+      "GET",
+      /^\/api\/auth$/,
+      ({ token }) => {
+        const stored = control.getAuth();
+        const devtoolsAllowed = opts.allowDevtools === true;
+        if (!stored)
+          return { enabled: false, unlocked: true, policy: AuthPolicy.parse({}), devtoolsAllowed };
+        return {
+          enabled: true,
+          unlocked: Boolean(token && sessions.get(token, stored, { activity: false })),
+          policy: policyOf(stored),
+          devtoolsAllowed,
+        };
+      },
+      { open: true },
+    ],
+    [
+      "POST",
+      /^\/api\/auth\/login$/,
+      async ({ req }) => {
+        const stored = requireAuth();
+        await checkPassword(stored, parse(PasswordBody, await readJson(req)).password);
+        return { token: sessions.create() };
+      },
+      { open: true },
+    ],
+    [
+      "POST",
+      /^\/api\/auth\/lock$/,
+      ({ token }) => {
+        if (token) sessions.revoke(token);
+        return { ok: true };
+      },
+      { open: true },
+    ],
+    // Any non-GET request counts as activity; this one exists only for that.
+    ["POST", /^\/api\/auth\/activity$/, () => ({ ok: true })],
+    [
+      "POST",
+      /^\/api\/auth\/confirm$/,
+      async ({ req, token }) => {
+        const stored = requireAuth();
+        await checkPassword(stored, parse(PasswordBody, await readJson(req)).password);
+        if (token) sessions.confirm(token);
+        return { ok: true };
+      },
+    ],
+    [
+      "PUT",
+      /^\/api\/auth\/password$/,
+      async ({ req }) => {
+        const { current, next } = parse(ChangePassword, await readJson(req));
+        const stored = control.getAuth();
+        if (stored) await checkPassword(stored, current);
+        const policy = stored ? policyOf(stored) : AuthPolicy.parse({});
+        control.setAuth({ ...policy, hash: await hashPassword(next) });
+        // Every other tab has to unlock with the new password.
+        sessions.revokeAll();
+        const token = sessions.create();
+        sessions.confirm(token);
+        return { token };
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/auth\/password$/,
+      async ({ req }) => {
+        const stored = requireAuth();
+        await checkPassword(stored, parse(RemovePassword, await readJson(req)).current);
+        control.setAuth(null);
+        sessions.revokeAll();
+        return { ok: true };
+      },
+    ],
+    [
+      "PUT",
+      /^\/api\/auth\/policy$/,
+      async ({ req }) => {
+        const stored = requireAuth();
+        const next = StoredAuth.parse({ ...stored, ...parse(PolicyPatch, await readJson(req)) });
+        control.setAuth(next);
+        return policyOf(next);
+      },
+      SENSITIVE,
+    ],
     [
       "GET",
       /^\/api\/summary$/,
@@ -246,6 +433,7 @@ function routes(opts: DashboardOptions): Route[] {
           activeRun: runs.activeRun(),
           lockedBy: runs.activeRun() ? null : readLock(opts.dataDir),
           nextSchedule: next ?? null,
+          cv: cvStatus(opts.cvDir),
         };
       },
     ],
@@ -283,6 +471,21 @@ function routes(opts: DashboardOptions): Route[] {
           sources: store.matchSources(),
         };
       },
+    ],
+    ["GET", /^\/api\/cv$/, () => cvStatus(opts.cvDir)],
+    [
+      "PUT",
+      /^\/api\/cv$/,
+      async ({ req }) => {
+        const bytes = await readBytes(req, MAX_CV_BYTES);
+        try {
+          return saveCv(opts.cvDir, bytes);
+        } catch (err) {
+          if (err instanceof CvError) throw new HttpError(400, err.message);
+          throw err;
+        }
+      },
+      SENSITIVE,
     ],
     ["GET", /^\/api\/jobs\/(.+)\/notes$/, ({ params }) => store.listNotes(job(params[0]!).id)],
     [
@@ -357,6 +560,7 @@ function routes(opts: DashboardOptions): Route[] {
       "GET",
       /^\/api\/file$/,
       ({ res, url }) => sendDataFile(res, opts.dataDir, url.searchParams.get("path") ?? ""),
+      { queryToken: true },
     ],
     [
       "POST",
@@ -375,6 +579,7 @@ function routes(opts: DashboardOptions): Route[] {
       "POST",
       /^\/api\/jobs\/(.+)\/cover-letter$/,
       async ({ req, params }) => {
+        requireCv();
         const j = job(params[0]!);
         const body = await readJson(req);
         const { text } = await opts.coverLetter(j, body.regenerate === true);
@@ -385,6 +590,7 @@ function routes(opts: DashboardOptions): Route[] {
       "POST",
       /^\/api\/jobs\/(.+)\/cv$/,
       async ({ req, params }) => {
+        requireCv();
         const j = job(params[0]!);
         const body = await readJson(req);
         const { pdfPath } = await opts.tailoredCv(j, body.regenerate === true);
@@ -395,8 +601,11 @@ function routes(opts: DashboardOptions): Route[] {
       "GET",
       /^\/api\/meta$/,
       () => ({
-        commands: Object.entries(TASK_LABELS).map(([command, label]) => ({ command, label })),
-        sources: sourceCatalog(),
+        // Sign-in runs start from Settings → Job sites, not from the run or schedule pickers.
+        commands: Object.entries(TASK_LABELS)
+          .filter(([command]) => command !== "login")
+          .map(([command, label]) => ({ command, label })),
+        sources: sourceCatalog(control.getSourceSettings()),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }),
     ],
@@ -413,6 +622,37 @@ function routes(opts: DashboardOptions): Route[] {
           throw err;
         }
       },
+      SENSITIVE,
+    ],
+    ["GET", /^\/api\/sources\/settings$/, () => maskSourceSettings(control.getSourceSettings())],
+    [
+      "PUT",
+      /^\/api\/sources\/settings$/,
+      async ({ req }) => {
+        try {
+          const next = applySourcePatch(control.getSourceSettings(), await readJson(req));
+          control.setSourceSettings(next);
+          return maskSourceSettings(next);
+        } catch (err) {
+          if (err instanceof z.ZodError) throw invalid(err.issues);
+          throw err;
+        }
+      },
+      SENSITIVE,
+    ],
+    [
+      "GET",
+      /^\/api\/sources\/logins$/,
+      () => {
+        const logins = control.getLogins();
+        return {
+          sites: LoginSite.options.map((site) => ({
+            site,
+            label: LOGIN_SITES[site].label,
+            status: logins[site] ?? null,
+          })),
+        };
+      },
     ],
     ["GET", /^\/api\/criteria$/, () => readCriteria(opts.dataDir)],
     [
@@ -424,6 +664,7 @@ function routes(opts: DashboardOptions): Route[] {
         fs.writeFileSync(criteriaFile(opts.dataDir), JSON.stringify(next, null, 2));
         return next;
       },
+      SENSITIVE,
     ],
     [
       "GET",
@@ -449,6 +690,8 @@ function routes(opts: DashboardOptions): Route[] {
       async ({ req, res }) => {
         const body = await readJson(req);
         const task = parse(TaskSpec, body.task);
+        // Signing in to a job site is the one run that does not read the CV.
+        if (task.command !== "login") requireCv();
         try {
           json(res, 202, { run: runs.start(task, "manual", null, body.interactive !== false) });
         } catch (err) {
@@ -469,7 +712,8 @@ function routes(opts: DashboardOptions): Route[] {
     [
       "GET",
       /^\/api\/runs\/(\d+)\/events$/,
-      ({ req, res, params }) => streamRun(opts, req, res, idParam(params[0]!)),
+      (ctx) => streamRun(opts, sec, ctx, idParam(ctx.params[0]!)),
+      { queryToken: true },
     ],
     [
       "POST",
@@ -499,6 +743,7 @@ function routes(opts: DashboardOptions): Route[] {
         scheduler.reload();
         json(res, 201, scheduleView(s.id));
       },
+      SENSITIVE,
     ],
     [
       "PUT",
@@ -509,6 +754,7 @@ function routes(opts: DashboardOptions): Route[] {
         scheduler.reload();
         return scheduleView(s.id);
       },
+      SENSITIVE,
     ],
     [
       "DELETE",
@@ -519,6 +765,7 @@ function routes(opts: DashboardOptions): Route[] {
         scheduler.reload();
         return { ok: true };
       },
+      SENSITIVE,
     ],
     [
       "POST",
@@ -544,25 +791,45 @@ function routes(opts: DashboardOptions): Route[] {
   ];
 }
 
+/** With a password set, every route not marked open needs a live session (and maybe a fresh confirm). */
+function authorize(
+  opts: DashboardOptions,
+  sec: Security,
+  req: http.IncomingMessage,
+  token: string | null,
+  flags: RouteFlags,
+): void {
+  const stored = opts.control.getAuth();
+  if (!stored || flags.open) return;
+  const activity = req.method !== "GET" && req.method !== "HEAD";
+  if (!token || !sec.sessions.get(token, stored, { activity }))
+    throw new HttpError(401, "The dashboard is locked.", "locked");
+  if (flags.sensitive && !sec.sessions.confirmed(token))
+    throw new HttpError(403, "Enter your password to make this change.", "confirm");
+}
+
 async function handleRequest(
   opts: DashboardOptions,
+  sec: Security,
   table: Route[],
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   try {
-    guard(req, opts.port);
+    guard(req, opts.port, url.pathname);
     const page = STATIC[url.pathname];
     if (req.method === "GET" && page) {
       res.writeHead(200, { "content-type": page.type, "cache-control": "no-cache" });
       res.end(fs.readFileSync(path.join(PUBLIC, page.file)));
       return;
     }
-    for (const [method, re, handler] of table) {
+    for (const [method, re, handler, flags = {}] of table) {
       const m = re.exec(url.pathname);
       if (!m || method !== req.method) continue;
-      const body = await handler({ req, res, url, params: m.slice(1) });
+      const token = bearer(req) ?? (flags.queryToken ? url.searchParams.get("t") : null);
+      authorize(opts, sec, req, token, flags);
+      const body = await handler({ req, res, url, params: m.slice(1), token });
       if (!res.headersSent) json(res, 200, body);
       return;
     }
@@ -572,14 +839,28 @@ async function handleRequest(
       res.end();
       return;
     }
-    json(res, err instanceof HttpError ? err.status : 500, { error: (err as Error).message });
+    if (err instanceof HttpError)
+      json(res, err.status, {
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...err.extra,
+      });
+    else json(res, 500, { error: (err as Error).message });
   }
 }
 
 export function startDashboard(opts: DashboardOptions): Promise<DashboardHandle> {
   const live = { ...opts };
-  const table = routes(live);
-  const server = http.createServer((req, res) => void handleRequest(live, table, req, res));
+  const sec: Security = { sessions: new Sessions(opts.now), throttle: new LoginThrottle(opts.now) };
+  const table = routes(live, sec);
+  const server = http.createServer((req, res) => void handleRequest(live, sec, table, req, res));
+  // Ends idle sessions even when no request arrives, so their live-log streams close.
+  const sweep = setInterval(() => {
+    const stored = opts.control.getAuth();
+    if (stored) sec.sessions.sweep(stored);
+    else sec.sessions.revokeAll();
+  }, 30_000);
+  sweep.unref();
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(opts.port, "127.0.0.1", () => {
@@ -589,6 +870,7 @@ export function startDashboard(opts: DashboardOptions): Promise<DashboardHandle>
       resolve({
         port: live.port,
         close: () => {
+          clearInterval(sweep);
           server.close();
           // Open live-log streams would otherwise keep the process alive after shutdown.
           server.closeAllConnections();

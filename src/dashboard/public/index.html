@@ -7,7 +7,7 @@
     <title>Job bot</title>
     <link rel="stylesheet" href="/app.css" />
   </head>
-  <body>
+  <body class="booting">
     <div class="shell">
       <nav class="rail" aria-label="Sections">
         <div class="brand">
@@ -47,9 +47,18 @@
           </svg>
           <span>Settings</span>
         </a>
+        <button type="button" class="rail-btn" id="lock-now" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0zm3 4a1.5 1.5 0 0 0-1 2.6V18h2v-1.4a1.5 1.5 0 0 0-1-2.6z"
+            />
+          </svg>
+          <span>Lock</span>
+        </button>
       </nav>
 
       <main id="main" tabindex="-1">
+        <div class="cv-banner" id="cv-banner" role="status" hidden></div>
         <div class="ask-banner" id="ask-banner" role="alert" hidden></div>
         <div id="view"></div>
       </main>
@@ -64,6 +73,39 @@
       aria-labelledby="sheet-title"
       hidden
     ></aside>
+    <div class="lock" id="lock" hidden>
+      <form class="lock-card" id="unlock-form" data-auth="unlock">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1>Job bot is locked</h1>
+        <p>Enter your password to open the dashboard. Runs and schedules keep going meanwhile.</p>
+        <input type="text" name="username" autocomplete="username" value="jobbot" hidden />
+        <label class="field">
+          <span>Password</span>
+          <input type="password" name="password" autocomplete="current-password" required />
+        </label>
+        <p class="lock-error" role="alert" hidden></p>
+        <button class="primary" type="submit">Unlock</button>
+      </form>
+    </div>
+    <dialog class="confirm" id="confirm-dialog" aria-labelledby="confirm-title">
+      <form class="stack" id="confirm-form" data-auth="confirm">
+        <h2 id="confirm-title">Enter your password to save this</h2>
+        <p class="muted">
+          Changes to settings, search, schedules, and your CV need the password. It is not asked
+          again for 5 minutes.
+        </p>
+        <input type="text" name="username" autocomplete="username" value="jobbot" hidden />
+        <label class="field">
+          <span>Password</span>
+          <input type="password" name="password" autocomplete="current-password" required />
+        </label>
+        <p class="lock-error" role="alert" hidden></p>
+        <div class="row">
+          <button class="primary" type="submit">Save</button>
+          <button type="button" data-confirm-cancel>Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="/app.js"></script>
   </body>

@@ -12,16 +12,57 @@ const esc = (s) =>
 const safeHref = (u) => (/^https?:\/\//i.test(String(u ?? "")) ? esc(u) : "#");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-async function api(path, method = "GET", body, signal) {
+/* ---------- password lock ---------- */
+const TOKEN_KEY = "jobbot.token";
+/** Protection state from /api/auth. The token lives in sessionStorage: one unlock per tab. */
+const auth = { enabled: false, policy: null, token: null, locked: false, devtoolsAllowed: false };
+try {
+  auth.token = sessionStorage.getItem(TOKEN_KEY);
+} catch {
+  auth.token = null;
+}
+
+function saveToken(token) {
+  auth.token = token;
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Private mode without storage: the tab stays unlocked until it is closed or reloaded.
+  }
+}
+
+/** Browser-loaded URLs (links, images, the live log) carry the token as ?t=. */
+const authedUrl = (url) =>
+  auth.token ? `${url}${url.includes("?") ? "&" : "?"}t=${encodeURIComponent(auth.token)}` : url;
+
+class ApiError extends Error {
+  constructor(message, data) {
+    super(message);
+    this.data = data;
+  }
+}
+
+async function api(path, method = "GET", body, signal, confirmed = false) {
   const init = { method, headers: {}, signal };
-  if (body !== undefined) {
+  if (auth.token) init.headers.authorization = `Bearer ${auth.token}`;
+  if (body instanceof Blob) {
+    init.headers["content-type"] = "application/pdf";
+    init.body = body;
+  } else if (body !== undefined) {
     init.headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
   }
   const res = await fetch(path, init);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
+  if (res.ok) return data;
+  if (data.code === "locked") showLock();
+  if (data.code === "confirm" && !confirmed) {
+    if (await promptConfirm()) return api(path, method, body, signal, true);
+    throw new ApiError("Not saved: the password was not entered.", data);
+  }
+  if (data.code === "no_cv") cvRequired();
+  throw new ApiError(data.error || `Request failed (${res.status})`, data);
 }
 
 let toastTimer;
@@ -135,6 +176,8 @@ const state = {
   notes: new Map(),
   runsPage: 1,
   viewedRunId: null,
+  /** Whether this page load already sent the user to the CV upload. */
+  cvPrompted: false,
   live: { id: null, es: null, log: "", progress: "", question: null, run: null },
 };
 
@@ -144,7 +187,7 @@ function watchRun(id) {
   if (live.id === id && live.es) return;
   live.es?.close();
   Object.assign(live, { id, es: null, log: "", progress: "", question: null, run: null });
-  const es = new EventSource(`/api/runs/${id}/events`);
+  const es = new EventSource(authedUrl(`/api/runs/${id}/events`));
   live.es = es;
   es.addEventListener("message", (m) => {
     const e = JSON.parse(m.data);
@@ -392,11 +435,12 @@ function taskFields(task) {
   const parts = [];
   const sources = task.sources ?? [];
   if (c === "run" || c === "search") {
-    parts.push(`<fieldset><legend>Job boards <span class="muted small">(none picked means all)</span></legend><div class="chips">
+    parts.push(`<fieldset><legend>Job boards <span class="muted small">(none picked means all that are set up; <a href="#/settings/sites">set up more</a>)</span></legend><div class="chips">
       ${state.meta.sources
-        .map(
-          (s) =>
-            `<label class="chip"><input type="checkbox" name="sources" value="${esc(s.name)}" ${sources.includes(s.name) ? "checked" : ""}><span>${esc(s.name)}${s.needsBrowser ? " (browser)" : ""}</span></label>`,
+        .map((s) =>
+          s.setup === "ready"
+            ? `<label class="chip"><input type="checkbox" name="sources" value="${esc(s.name)}" ${sources.includes(s.name) ? "checked" : ""}><span>${esc(s.name)}${s.needsBrowser ? " (browser)" : ""}</span></label>`
+            : `<label class="chip chip-off" title="Add ${s.setup === "needs_key" ? "an API key" : "companies"} in Settings, Job sites"><input type="checkbox" name="sources" value="${esc(s.name)}" disabled><span>${esc(s.name)} (needs setup)</span></label>`,
         )
         .join("")}</div></fieldset>`);
     parts.push(`<div class="fields">
@@ -496,6 +540,7 @@ const current = () => (location.hash.replace(/^#\//, "") || "overview").split("/
 /** Why nothing can be started right now, or null. Only one bot run may go at a time. */
 function busyReason() {
   const s = state.summary;
+  if (s?.cv && !s.cv.present) return "Upload your CV first.";
   if (s?.activeRun)
     return `Run #${s.activeRun.id} is going. Stop it or wait for it to finish before starting another.`;
   if (s?.lockedBy)
@@ -510,6 +555,11 @@ function syncBusy() {
     b.disabled = Boolean(reason);
     b.title = reason ?? "";
   }
+  const running = Boolean(state.summary?.activeRun || state.summary?.lockedBy);
+  for (const b of $$("[data-signin]")) {
+    b.disabled = running;
+    b.title = running ? "Wait for the current run to finish." : "";
+  }
   for (const n of $$(".busy-note")) {
     n.hidden = !reason;
     n.textContent = reason ?? "";
@@ -517,10 +567,16 @@ function syncBusy() {
 }
 
 async function refreshSummary() {
+  if (auth.locked) return;
   try {
     state.summary = await api("/api/summary");
   } catch {
     return;
+  }
+  renderCvBanner();
+  if (!state.summary.cv.present && !state.cvPrompted) {
+    state.cvPrompted = true;
+    cvRequired();
   }
   const active = state.summary.activeRun;
   $("#live-dot").hidden = !(active || state.summary.lockedBy);
@@ -656,11 +712,11 @@ function applicationItem(a) {
     <div class="note">${esc(a.notes)}</div>
     <div class="row">
       ${a.url ? `<a class="btn" href="${safeHref(a.url)}" target="_blank" rel="noopener">Open application</a>` : ""}
-      ${a.coverLetterPath ? `<a class="btn" href="/api/file?path=${encodeURIComponent(a.coverLetterPath)}" target="_blank" rel="noopener">Cover letter</a>` : ""}
-      ${a.cvUrl ? `<a class="btn" href="${esc(a.cvUrl)}" target="_blank" rel="noopener">Tailored CV</a>` : ""}
+      ${a.coverLetterPath ? `<a class="btn" href="${esc(authedUrl(`/api/file?path=${encodeURIComponent(a.coverLetterPath)}`))}" target="_blank" rel="noopener">Cover letter</a>` : ""}
+      ${a.cvUrl ? `<a class="btn" href="${esc(authedUrl(a.cvUrl))}" target="_blank" rel="noopener">Tailored CV</a>` : ""}
       ${actions.map(([s, label, cls]) => `<button class="${cls}" data-status="${s}" data-job="${esc(a.jobId)}">${label}</button>`).join("")}
     </div>
-    ${a.screenshot ? `<details><summary>Screenshot</summary><img class="shot" loading="lazy" alt="The application page when the bot stopped" src="/api/file?path=${encodeURIComponent(a.screenshot)}"></details>` : ""}
+    ${a.screenshot ? `<details><summary>Screenshot</summary><img class="shot" loading="lazy" alt="The application page when the bot stopped" src="${esc(authedUrl(`/api/file?path=${encodeURIComponent(a.screenshot)}`))}"></details>` : ""}
   </article>`;
 }
 
@@ -985,7 +1041,7 @@ function renderKit() {
       <section><h3>Be ready for</h3>${list(m.gaps)}</section>
       <section>
         <h3>Tailored CV</h3>
-        ${m.cvUrl ? `<div class="row"><a class="btn" href="${esc(m.cvUrl)}" target="_blank" rel="noopener">Open CV (PDF)</a><button data-cv="${esc(jobId)}" data-regenerate="true">Rewrite CV</button></div>` : `<div class="row"><button data-cv="${esc(jobId)}" data-regenerate="false">Tailor my CV for this job</button></div><p class="muted small">Same layout as your CV. Skills and bullets reordered and reworded for this posting; nothing new is added.</p>`}
+        ${m.cvUrl ? `<div class="row"><a class="btn" href="${esc(authedUrl(m.cvUrl))}" target="_blank" rel="noopener">Open CV (PDF)</a><button data-cv="${esc(jobId)}" data-regenerate="true">Rewrite CV</button></div>` : `<div class="row"><button data-cv="${esc(jobId)}" data-regenerate="false">Tailor my CV for this job</button></div><p class="muted small">Same layout as your CV. Skills and bullets reordered and reworded for this posting; nothing new is added.</p>`}
       </section>
       <section>
         <h3>Cover letter</h3>
@@ -1338,12 +1394,55 @@ const human = (s) => s.replace("_", " ").replace(/^./, (c) => c.toUpperCase());
 const chips = (name, all, chosen) =>
   `<div class="chips">${all.map((v) => `<label class="chip"><input type="checkbox" name="${name}" value="${v}" ${chosen.includes(v) ? "checked" : ""}><span>${human(v)}</span></label>`).join("")}</div>`;
 
+/** Same on both sub-pages, so the section links do not move when switching. */
+const SETTINGS_HEAD = `<header class="page-head"><div><h1>Settings</h1><p>Your CV, how runs work, what to look for, and who can open this dashboard.</p></div></header>`;
+
+/** Settings has two sub-pages: everyday settings, and the password and lock options. */
+const settingsSection = () =>
+  location.hash.startsWith("#/settings/security")
+    ? "security"
+    : location.hash.startsWith("#/settings/sites")
+      ? "sites"
+      : "general";
+
+function settingsNav(section) {
+  const link = (key, href, label, tag = "") =>
+    `<a href="${href}" ${section === key ? 'aria-current="page"' : ""}>${label}${tag}</a>`;
+  return `<nav class="subnav" aria-label="Settings sections">
+    ${link("general", "#/settings", "General")}
+    ${link("sites", "#/settings/sites", "Job sites")}
+    ${link("security", "#/settings/security", "Password and security", `<span class="subnav-tag ${auth.enabled ? "on" : ""}">${auth.enabled ? "On" : "Off"}</span>`)}
+  </nav>`;
+}
+
 async function viewSettings(view) {
-  const [settings, criteria] = await Promise.all([api("/api/settings"), api("/api/criteria")]);
+  const section = settingsSection();
+  if (section === "sites") {
+    const [keys, logins] = await Promise.all([
+      api("/api/sources/settings"),
+      api("/api/sources/logins"),
+    ]);
+    view.innerHTML = `${SETTINGS_HEAD}${settingsNav(section)}${sitesPage(keys, logins.sites)}`;
+    return;
+  }
+  if (section === "security") {
+    view.innerHTML = `
+    ${SETTINGS_HEAD}
+    ${settingsNav(section)}
+    ${securityPanel()}`;
+    return;
+  }
+  const [settings, criteria, cv] = await Promise.all([
+    api("/api/settings"),
+    api("/api/criteria"),
+    api("/api/cv"),
+  ]);
   const types = ["full_time", "part_time", "contract", "freelance", "internship"];
   const modes = ["remote", "hybrid", "onsite"];
   view.innerHTML = `
-  <header class="page-head"><div><h1>Settings</h1><p>Used by runs you start here and by schedules. Saved in the bot's database and in data/criteria.json.</p></div></header>
+  ${SETTINGS_HEAD}
+  ${settingsNav(section)}
+  ${cvPanel(cv)}
   <div class="grid-2">
     <form class="panel stack" id="settings-form">
       <h2>How runs work</h2>
@@ -1377,6 +1476,487 @@ async function viewSettings(view) {
   </div>`;
 }
 
+const USERNAME_FIELD = `<input type="text" name="username" autocomplete="username" value="jobbot" hidden>`;
+const passwordField = (name, label, autocomplete) =>
+  `<label class="field"><span>${label}</span><input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="${name === "current" ? 1 : 8}" maxlength="200"></label>`;
+
+function securityPanel() {
+  if (!auth.enabled)
+    return `<section class="panel stack security" id="security">
+    <h2>Password and lock</h2>
+    <p class="muted">Off. Anyone using this computer can open the dashboard. A password locks the dashboard only; the files in data/ and the jobbot terminal commands stay open to anyone signed in to this Mac.</p>
+    <form class="stack" id="password-set" data-auth="set">
+      ${USERNAME_FIELD}
+      <div class="fields">${passwordField("next", "New password", "new-password")}${passwordField("repeat", "Repeat it", "new-password")}</div>
+      <small class="muted">At least 8 characters. Forgot it later? Run <code>pnpm jobbot password reset</code>.</small>
+      <div class="row"><button class="primary" type="submit">Turn on password</button></div>
+    </form>
+  </section>`;
+  const p = auth.policy;
+  return `<section class="panel stack security" id="security">
+    <h2>Password and lock</h2>
+    <p class="muted">On. Each new tab asks for the password, and so do changes to settings, search, schedules, and your CV. Runs and schedules keep going while the dashboard is locked.</p>
+    <form class="stack" id="lock-policy" data-auth="policy">
+      <h3>When to lock</h3>
+      <div class="fields">
+        <label class="field"><span>Lock after inactivity (minutes)</span><input type="number" name="idleMinutes" min="0" max="1440" value="${p.idleMinutes}"><small>0 never locks on inactivity.</small></label>
+      </div>
+      <label class="check"><input type="checkbox" name="lockOnBlur" ${p.lockOnBlur ? "checked" : ""}><span>Lock when I switch to another window or tab<small>Waits for the delay below first, so a quick copy and paste from another tab does not lock it.</small></span></label>
+      <div class="fields">
+        <label class="field"><span>Delay before that lock (seconds)</span><input type="number" name="blurGraceSeconds" min="0" max="600" value="${p.blurGraceSeconds}"></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Save lock settings</button></div>
+    </form>
+    <form class="stack" id="password-change" data-auth="change">
+      <h3>Change password</h3>
+      ${USERNAME_FIELD}
+      <div class="fields">${passwordField("current", "Current password", "current-password")}${passwordField("next", "New password", "new-password")}${passwordField("repeat", "Repeat it", "new-password")}</div>
+      <div class="row"><button type="submit">Change password</button></div>
+    </form>
+    <form class="stack" id="password-remove" data-auth="remove">
+      <h3>Turn off password</h3>
+      ${USERNAME_FIELD}
+      <div class="fields">${passwordField("current", "Current password", "current-password")}</div>
+      <div class="row"><button class="danger" type="submit">Turn off password</button></div>
+    </form>
+  </section>`;
+}
+
+/* ---------- lock screen, confirm dialog, timers ---------- */
+async function loadAuth() {
+  const a = await api("/api/auth");
+  auth.enabled = a.enabled;
+  auth.policy = a.policy;
+  auth.devtoolsAllowed = a.devtoolsAllowed;
+  $("#lock-now").hidden = !a.enabled;
+  return a;
+}
+
+function showLock(message = "") {
+  if (!auth.locked) {
+    auth.locked = true;
+    saveToken(null);
+    clearTimeout(blurTimer);
+    state.live.es?.close();
+    Object.assign(state.live, { id: null, es: null, question: null });
+    closeKit();
+    $("#confirm-dialog").close();
+    // Nothing the tab showed stays in the page behind the lock screen.
+    $("#view").innerHTML = "";
+    $("#cv-banner").hidden = true;
+    $("#ask-banner").hidden = true;
+    $(".shell").inert = true;
+    $("#lock").hidden = false;
+    const f = $("#unlock-form");
+    f.reset();
+    f.elements.password.focus();
+    guardLock();
+  }
+  lockError(message);
+}
+
+/**
+ * Removing or hiding the lock screen (developer tools, an extension) reloads the page, which comes
+ * back locked because the token is already gone. A deterrent: the server refuses a locked tab anyway.
+ */
+let lockGuard = null;
+function lockIntact() {
+  const lock = $("#lock");
+  if (!lock || lock.hidden || !$(".shell").inert) return false;
+  const css = getComputedStyle(lock);
+  return css.display !== "none" && css.visibility === "visible" && Number(css.opacity) > 0.5;
+}
+
+function guardLock() {
+  lockGuard?.disconnect();
+  lockGuard = new MutationObserver(() => {
+    if (auth.locked && !lockIntact()) location.reload();
+  });
+  lockGuard.observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["hidden", "style", "class", "inert"],
+  });
+}
+
+const DEVTOOLS_MESSAGE = "Developer tools are open. Close them, then unlock.";
+
+/**
+ * A `debugger` statement only pauses when developer tools are open, so a long gap means they are.
+ * Never a false alarm, but anyone can switch breakpoints off: a deterrent, not a lock.
+ */
+function devtoolsOpen() {
+  const start = performance.now();
+  // oxlint-disable-next-line no-debugger -- the pause is the detection; it only happens with developer tools open
+  debugger;
+  return performance.now() - start > 100;
+}
+
+/** Runs every second while a password is set. */
+async function securityTick() {
+  if (!auth.enabled) return;
+  if (auth.locked && !lockIntact()) return location.reload();
+  if (auth.devtoolsAllowed || !devtoolsOpen()) return;
+  await api("/api/auth/lock", "POST", {}).catch(() => null);
+  showLock(DEVTOOLS_MESSAGE);
+}
+
+function lockError(message) {
+  const p = $("#lock .lock-error");
+  p.textContent = message;
+  p.hidden = !message;
+}
+
+async function unlock(form) {
+  const button = $("button[type=submit]", form);
+  try {
+    const { token } = await api("/api/auth/login", "POST", {
+      password: form.elements.password.value,
+    });
+    saveToken(token);
+  } catch (err) {
+    form.elements.password.select();
+    lockError(err.message);
+    const wait = err.data?.retryAfter;
+    if (wait) {
+      button.disabled = true;
+      setTimeout(() => {
+        button.disabled = false;
+        lockError("");
+      }, wait * 1000);
+    }
+    return;
+  }
+  lockGuard?.disconnect();
+  lockGuard = null;
+  auth.locked = false;
+  $("#lock").hidden = true;
+  $(".shell").inert = false;
+  activity.last = Date.now();
+  await loadAuth();
+  await route();
+  refreshSummary();
+}
+
+async function lockNow() {
+  await api("/api/auth/lock", "POST", {}).catch(() => null);
+  showLock();
+}
+
+let confirmDone = null;
+/** Asks for the password before a sensitive change; resolves false when cancelled. */
+function promptConfirm() {
+  const d = $("#confirm-dialog");
+  confirmDone?.(false);
+  return new Promise((resolve) => {
+    confirmDone = resolve;
+    const f = $("#confirm-form");
+    f.reset();
+    $(".lock-error", d).hidden = true;
+    d.showModal();
+    f.elements.password.focus();
+  });
+}
+
+function settleConfirm(ok) {
+  const done = confirmDone;
+  confirmDone = null;
+  done?.(ok);
+}
+
+async function confirmPassword(form) {
+  try {
+    await api("/api/auth/confirm", "POST", { password: form.elements.password.value });
+  } catch (err) {
+    const p = $(".lock-error", form);
+    p.textContent = err.message;
+    p.hidden = false;
+    form.elements.password.select();
+    return;
+  }
+  settleConfirm(true);
+  $("#confirm-dialog").close();
+}
+
+/** User activity keeps the session alive; background polling does not. */
+const activity = { last: Date.now(), sent: 0 };
+function noteActivity() {
+  activity.last = Date.now();
+  if (!auth.enabled || auth.locked || activity.last - activity.sent < 30_000) return;
+  activity.sent = activity.last;
+  api("/api/auth/activity", "POST", {}).catch(() => null);
+}
+
+function checkIdle() {
+  const minutes = auth.policy?.idleMinutes ?? 0;
+  if (auth.enabled && !auth.locked && minutes > 0 && Date.now() - activity.last > minutes * 60_000)
+    lockNow();
+}
+
+let blurTimer;
+function armBlurLock() {
+  if (!auth.enabled || auth.locked || !auth.policy?.lockOnBlur) return;
+  clearTimeout(blurTimer);
+  blurTimer = setTimeout(lockNow, auth.policy.blurGraceSeconds * 1000);
+}
+
+async function authForm(f) {
+  const kind = f.dataset.auth;
+  if (kind === "unlock") return unlock(f);
+  if (kind === "confirm") return confirmPassword(f);
+  const el = f.elements;
+  if (el.repeat && el.next.value !== el.repeat.value) {
+    toast("The two new passwords are different.");
+    el.repeat.focus();
+    return;
+  }
+  if (kind === "set" || kind === "change") {
+    const { token } = await api("/api/auth/password", "PUT", {
+      next: el.next.value,
+      ...(kind === "change" ? { current: el.current.value } : {}),
+    });
+    saveToken(token);
+    await loadAuth();
+    toast(
+      kind === "set"
+        ? "Password on. This tab stays unlocked; new tabs ask for it."
+        : "Password changed. Other open tabs are locked.",
+    );
+  } else if (kind === "remove") {
+    await api("/api/auth/password", "DELETE", { current: el.current.value });
+    saveToken(null);
+    await loadAuth();
+    toast("Password off.");
+  } else if (kind === "policy") {
+    auth.policy = await api("/api/auth/policy", "PUT", {
+      idleMinutes: Number(el.idleMinutes.value),
+      lockOnBlur: el.lockOnBlur.checked,
+      blurGraceSeconds: Number(el.blurGraceSeconds.value),
+    });
+    toast("Lock settings saved");
+    return;
+  }
+  $("#security").outerHTML = securityPanel();
+  $(".subnav").outerHTML = settingsNav("security");
+}
+
+/* ---------- CV ---------- */
+const fmtSize = (bytes) =>
+  bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+function renderCvBanner() {
+  const b = $("#cv-banner");
+  const missing = state.summary?.cv && !state.summary.cv.present;
+  b.hidden = !missing;
+  if (missing)
+    b.innerHTML = `<p><b>Your CV is missing.</b> The bot reads it for every search, score, cover letter, and application, so nothing can start without it.</p>
+    <a class="btn primary" href="#/settings/cv">Upload CV</a>`;
+}
+
+/** Tells the user the CV is needed and takes them to the upload panel. */
+function cvRequired() {
+  toast("Upload your CV to get started.");
+  if (location.hash === "#/settings/cv") focusCvPanel();
+  else location.hash = "#/settings/cv";
+}
+
+function focusCvPanel() {
+  const panel = $("#cv");
+  if (!panel) return;
+  panel.scrollIntoView({ block: "start", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  $("input[type=file]", panel)?.focus({ preventScroll: true });
+}
+
+function cvPanel(cv, justUploaded = false) {
+  const facts = cv.present
+    ? `<p><b>${esc(cv.name)}</b> <span class="muted">· ${fmtSize(cv.size)} · updated ${esc(fmtWhen(cv.updatedAt))}</span></p>`
+    : `<p class="cv-missing"><b>No CV yet.</b> Upload one to start searching and applying.</p>`;
+  return `<section class="panel stack cv-panel" id="cv" tabindex="-1">
+    <h2>Your CV</h2>
+    ${facts}
+    <form class="row" id="cv-form">
+      <label class="file-pick"><span class="sr-only">CV file (PDF)</span><input type="file" name="file" accept="application/pdf,.pdf" required></label>
+      <button class="primary" type="submit">${cv.present ? "Replace CV" : "Upload CV"}</button>
+    </form>
+    <small class="muted">A PDF of 10 MB or less. It is saved as cv.pdf in the bot's folder, and the next run reads it again.</small>
+    ${justUploaded ? `<div class="row"><button data-start data-quick='{"command":"profile","force":true}'>Read CV now</button><span class="muted small">Updates your profile and search terms from the new CV.</span></div>` : ""}
+  </section>`;
+}
+
+async function uploadCv(form) {
+  const file = form.elements.file.files[0];
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) throw new Error("The CV must be 10 MB or smaller.");
+  if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf")
+    throw new Error("Upload your CV as a PDF.");
+  const cv = await api("/api/cv", "PUT", file);
+  toast("CV uploaded. The next run reads it.");
+  $("#cv").outerHTML = cvPanel(cv, true);
+  await refreshSummary();
+}
+
+/* ---------- job sites ---------- */
+const SITE_USE = {
+  yc: "Applying to Y Combinator startups (Work at a Startup).",
+  wellfound: "Applying to startups on Wellfound.",
+  linkedin: "LinkedIn job pages and Easy Apply.",
+  indeed: "Applying on Indeed.",
+};
+
+function loginRow({ site, label, status }) {
+  const when = status
+    ? ` <span class="muted">· checked ${esc(fmtRelative(status.checkedAt))}</span>`
+    : "";
+  const shown = !status
+    ? `<span class="muted">Not checked yet</span>`
+    : status.signedIn
+      ? `<span class="site-ok">Signed in</span>${when}`
+      : `<span class="site-off">Not signed in</span>${when}`;
+  return `<li class="site-row">
+    <div class="site-name"><b>${esc(label)}</b><small class="muted">${SITE_USE[site] ?? ""}</small></div>
+    <div class="site-state">${shown}</div>
+    <button type="button" data-signin="${esc(site)}">${status?.signedIn ? "Sign in again" : "Sign in"}</button>
+  </li>`;
+}
+
+/** A key field: saved keys are never shown; typing replaces, Remove clears. */
+function secretField(name, label, secret, help) {
+  const saved = secret.set ? `Saved${secret.last4 ? ` (…${esc(secret.last4)})` : ""}` : "";
+  return `<div class="field secret-field">
+    <label for="f-${name}"><span>${label}</span></label>
+    <div class="row">
+      <input id="f-${name}" type="password" name="${name}" autocomplete="off" spellcheck="false" placeholder="${saved ? `${saved}. Type to replace` : "Paste the key"}">
+      ${secret.set ? `<button type="button" class="quiet" data-clear-secret="${name}">Remove</button>` : ""}
+    </div>
+    ${help ? `<small>${help}</small>` : ""}
+  </div>`;
+}
+
+const ADZUNA_COUNTRIES = [
+  ["gb", "United Kingdom"],
+  ["us", "United States"],
+  ["ca", "Canada"],
+  ["au", "Australia"],
+  ["nz", "New Zealand"],
+  ["in", "India"],
+  ["sg", "Singapore"],
+  ["za", "South Africa"],
+  ["de", "Germany"],
+  ["nl", "Netherlands"],
+  ["fr", "France"],
+  ["es", "Spain"],
+  ["it", "Italy"],
+  ["at", "Austria"],
+  ["be", "Belgium"],
+  ["ch", "Switzerland"],
+  ["pl", "Poland"],
+  ["br", "Brazil"],
+  ["mx", "Mexico"],
+];
+
+const BOARDS = [
+  ["greenhouse", "Greenhouse", "boards.greenhouse.io/<b>gitlab</b>"],
+  ["lever", "Lever", "jobs.lever.co/<b>palantir</b>"],
+  ["ashby", "Ashby", "jobs.ashbyhq.com/<b>ramp</b>"],
+];
+
+function sitesPage(keys, logins) {
+  return `
+  <section class="panel stack sites" id="sites">
+    <h2>Sites you sign in to</h2>
+    <p class="muted">Sign in once in the bot's own browser window; it keeps the session for later runs. No password is stored. If a run says a login is needed, sign in again here.</p>
+    <ul class="site-list">${logins.map(loginRow).join("")}</ul>
+    <p class="busy-note muted small" hidden></p>
+  </section>
+  <form class="panel stack sites" id="keys-form">
+    <h2>Job search APIs</h2>
+    <p class="muted">Free keys from each provider. They are kept in the bot's database on this computer and never shown again here.</p>
+    <h3>Adzuna</h3>
+    <div class="fields">
+      <label class="field"><span>App ID</span><input type="text" name="adzuna.appId" value="${esc(keys.adzuna.appId)}" autocomplete="off" spellcheck="false"></label>
+      ${secretField("adzuna.appKey", "App key", keys.adzuna.appKey, "")}
+      <label class="field"><span>Country to search</span><select name="adzuna.country">${ADZUNA_COUNTRIES.map(([c, n]) => `<option value="${c}" ${keys.adzuna.country === c ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+    </div>
+    <small class="muted">Get both at developer.adzuna.com (free account).</small>
+    <h3>Jooble</h3>
+    <div class="fields">
+      ${secretField("jooble.apiKey", "API key", keys.jooble.apiKey, "Request one at jooble.org/api/about.")}
+      <label class="field"><span>Location</span><input type="text" name="jooble.location" value="${esc(keys.jooble.location)}" placeholder="Empty: anywhere"><small>For example Remote, or a country.</small></label>
+    </div>
+    <h3>Findwork</h3>
+    <div class="fields">
+      ${secretField("findwork.token", "API token", keys.findwork.token, "From your account at findwork.dev/developers.")}
+    </div>
+    <div class="row"><button class="primary" type="submit">Save keys</button></div>
+  </form>
+  <form class="panel stack sites" id="boards-form">
+    <h2>Company career boards</h2>
+    <p class="muted">Companies whose job boards to watch. Use the name from the board's address, or paste the address. Separate with commas or new lines.</p>
+    <div class="fields boards">
+      ${BOARDS.map(
+        ([k, label, example]) =>
+          `<label class="field"><span>${label}</span><textarea name="${k}" rows="3" spellcheck="false" placeholder="e.g. ${example
+            .replace(/<\/?b>/g, "")
+            .split("/")
+            .pop()}">${esc(keys[k].join(", "))}</textarea><small>${example}</small></label>`,
+      ).join("")}
+    </div>
+    <div class="row"><button class="primary" type="submit">Save companies</button></div>
+  </form>`;
+}
+
+/** "gitlab", "https://boards.greenhouse.io/gitlab", or "jobs.lever.co/palantir/123" → the company. */
+const boardSlugs = (text) =>
+  text
+    .split(/[\s,]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean)
+    .map((x) =>
+      x.includes("/")
+        ? (x
+            .replace(/^https?:\/\//, "")
+            .split("/")
+            .filter(Boolean)[1] ?? x)
+        : x,
+    );
+
+async function saveKeys(f) {
+  const val = (n) => f.elements[n].value.trim();
+  const patch = {
+    adzuna: { appId: val("adzuna.appId"), country: val("adzuna.country") },
+    jooble: { location: val("jooble.location") },
+    findwork: {},
+  };
+  // An empty key field means "keep the saved key"; Remove is how a key is cleared.
+  for (const name of ["adzuna.appKey", "jooble.apiKey", "findwork.token"]) {
+    const [site, field] = name.split(".");
+    if (val(name)) patch[site][field] = val(name);
+  }
+  await api("/api/sources/settings", "PUT", patch);
+  state.meta = null;
+  toast("Keys saved");
+  await route();
+}
+
+async function saveBoards(f) {
+  const patch = Object.fromEntries(BOARDS.map(([k]) => [k, boardSlugs(f.elements[k].value)]));
+  await api("/api/sources/settings", "PUT", patch);
+  state.meta = null;
+  toast("Companies saved");
+  await route();
+}
+
+async function clearSecret(name) {
+  const [site, field] = name.split(".");
+  await api("/api/sources/settings", "PUT", { [site]: { [field]: null } });
+  state.meta = null;
+  toast("Key removed");
+  await route();
+}
+
 /* ---------- router ---------- */
 const VIEWS = {
   overview: viewOverview,
@@ -1387,6 +1967,7 @@ const VIEWS = {
 };
 
 async function route() {
+  if (auth.locked) return;
   const name = VIEWS[current()] ? current() : "overview";
   for (const a of $$(".rail a")) {
     if (a.dataset.nav === name) a.setAttribute("aria-current", "page");
@@ -1400,10 +1981,17 @@ async function route() {
     if (!state.meta) state.meta = await api("/api/meta");
     await VIEWS[name](view);
   } catch (err) {
+    if (auth.locked) return;
     view.innerHTML = `<div class="empty">Could not load this page: ${esc(err.message)}. Check that the dashboard is still running.</div>`;
   }
+  if (auth.locked) {
+    view.innerHTML = "";
+    return;
+  }
   renderAskBanner();
+  renderCvBanner();
   syncBusy();
+  if (location.hash === "#/settings/cv") focusCvPanel();
   document.title = `${name[0].toUpperCase()}${name.slice(1)} | Job bot`;
 }
 
@@ -1413,6 +2001,16 @@ document.addEventListener("click", async (e) => {
   if (!t) return;
   const d = t.dataset;
 
+  if (t.id === "lock-now") return lockNow();
+  if (d.signin) return startRun({ command: "login", site: d.signin }, true);
+  if (d.clearSecret) {
+    t.disabled = true;
+    return clearSecret(d.clearSecret).catch((err) => {
+      toast(err.message);
+      t.disabled = false;
+    });
+  }
+  if (d.confirmCancel !== undefined) return $("#confirm-dialog").close();
   if (d.answer !== undefined) return answer(d.answer);
   if (d.quick) return startRun(JSON.parse(d.quick));
   if (d.run) {
@@ -1621,7 +2219,15 @@ document.addEventListener("submit", async (e) => {
   const button = $("button[type=submit]", f);
   if (button) button.disabled = true;
   try {
-    if (f.id === "launch") {
+    if (f.dataset.auth) {
+      await authForm(f);
+    } else if (f.id === "keys-form") {
+      await saveKeys(f);
+    } else if (f.id === "boards-form") {
+      await saveBoards(f);
+    } else if (f.id === "cv-form") {
+      await uploadCv(f);
+    } else if (f.id === "launch") {
       await startRun(readTask(f), f.elements.interactive.checked);
     } else if (f.id === "note-form") {
       const jobId = state.kitJob.jobId;
@@ -1710,8 +2316,36 @@ document.addEventListener("keydown", (e) => {
 });
 $("#sheet-backdrop").addEventListener("click", closeKit);
 
-state.jobs = loadJobQuery();
-window.addEventListener("hashchange", route);
-route();
-refreshSummary();
+for (const type of ["pointerdown", "keydown", "wheel", "touchstart"])
+  document.addEventListener(type, noteActivity, { passive: true, capture: true });
+window.addEventListener("blur", armBlurLock);
+window.addEventListener("focus", () => clearTimeout(blurTimer));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) armBlurLock();
+  else clearTimeout(blurTimer);
+});
+// Closing the dialog any way (Cancel, Escape) without confirming cancels the change.
+$("#confirm-dialog").addEventListener("close", () => settleConfirm(false));
+
+async function boot() {
+  state.jobs = loadJobQuery();
+  window.addEventListener("hashchange", route);
+  try {
+    const a = await loadAuth();
+    if (a.enabled && !a.unlocked) {
+      showLock();
+      return;
+    }
+  } catch {
+    // The dashboard is down; route() shows its own error below.
+  } finally {
+    // The shell stays hidden until we know whether to show it, so a locked tab never flashes it.
+    document.body.classList.remove("booting");
+  }
+  await route();
+  refreshSummary();
+}
+boot();
 setInterval(refreshSummary, 8000);
+setInterval(checkIdle, 15_000);
+setInterval(securityTick, 1000);

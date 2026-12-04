@@ -60,6 +60,31 @@
 * {
   box-sizing: border-box;
 }
+/* Everything you can click shows a pointer; disabled controls show that they are not available. */
+a[href],
+button,
+.btn,
+summary,
+select,
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]),
+label:has(> input[type="file"]),
+input[type="checkbox"],
+input[type="radio"],
+input[type="file"],
+input[type="file"]::file-selector-button,
+[role="button"],
+[data-sort],
+[tabindex]:not([tabindex="-1"]) {
+  cursor: pointer;
+}
+button:disabled,
+select:disabled,
+input:disabled,
+fieldset:disabled *,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
 html {
   -webkit-text-size-adjust: 100%;
 }
@@ -164,6 +189,30 @@ code {
   fill: currentColor;
   flex: none;
 }
+.rail-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: auto;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: none;
+  color: var(--muted);
+  font: 500 var(--step-0) / 1.5 var(--body);
+  box-shadow: none;
+  cursor: pointer;
+}
+.rail-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  flex: none;
+}
+.rail-btn:hover {
+  color: var(--ink);
+  background: var(--panel-2);
+}
 .rail a:hover {
   color: var(--ink);
   background: var(--panel-2);
@@ -238,6 +287,8 @@ main {
 .stack {
   display: grid;
   gap: 12px;
+  /* A stack beside a taller panel would otherwise spread its rows over the extra height. */
+  align-content: start;
 }
 .row {
   display: flex;
@@ -303,9 +354,10 @@ button.quiet:hover {
 }
 button:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
 }
 input[type="text"],
+input[type="password"],
 input[type="number"],
 input[type="search"],
 select,
@@ -1290,5 +1342,274 @@ td.why {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ---------- password lock ---------- */
+.lock {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(
+      60rem 40rem at 50% -10%,
+      color-mix(in srgb, var(--accent) 18%, transparent),
+      transparent 70%
+    ),
+    var(--ground);
+}
+.lock-card {
+  width: min(100%, 380px);
+  display: grid;
+  gap: 16px;
+  padding: 32px 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.lock-card .brand-mark {
+  width: 40px;
+  height: 40px;
+}
+.lock-card h1 {
+  font-size: var(--step-2);
+}
+.lock-card p {
+  margin: 0;
+  color: var(--muted);
+}
+.lock-card button {
+  justify-self: start;
+}
+.lock-card .lock-error,
+.lock-error {
+  margin: 0;
+  color: var(--failed);
+  font-size: var(--step--1);
+}
+dialog.confirm {
+  width: min(calc(100% - 32px), 420px);
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+dialog.confirm::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+dialog.confirm h2 {
+  font-size: var(--step-1);
+}
+dialog.confirm p {
+  margin: 0;
+}
+.security {
+  max-width: 880px;
+  padding: 22px;
+}
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: var(--gap);
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--panel);
+}
+.subnav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 500;
+}
+.subnav a:hover {
+  color: var(--ink);
+}
+.subnav a[aria-current="page"] {
+  background: var(--panel-2);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.subnav-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+.subnav-tag.on {
+  border-color: color-mix(in srgb, var(--applied) 50%, transparent);
+  color: var(--applied);
+}
+.security form + form {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.security h3 {
+  font-size: var(--step-0);
+}
+.security p.muted {
+  max-width: 70ch;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .rail-btn {
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 0;
+    padding: 7px 4px;
+    font-size: 11px;
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+/* ---------- CV ---------- */
+.cv-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--needs);
+  background: color-mix(in srgb, var(--needs) 12%, var(--panel));
+}
+.cv-banner p {
+  flex: 1 1 260px;
+  margin: 0;
+}
+.cv-panel {
+  margin-bottom: var(--gap);
+  outline: none;
+}
+.cv-panel p {
+  margin: 0;
+}
+.cv-missing {
+  color: var(--needs);
+}
+.file-pick {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.file-pick input {
+  width: 100%;
+  font: inherit;
+  color: var(--muted);
+}
+.file-pick input::file-selector-button {
+  margin-right: 12px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--panel-2);
+  color: var(--ink);
+  font: 500 var(--step-0) / 1.4 var(--body);
+  cursor: pointer;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.booting .shell {
+  visibility: hidden;
+}
+
+/* ---------- settings: job sites ---------- */
+.sites {
+  max-width: 980px;
+  margin-bottom: var(--gap);
+}
+.sites p.muted {
+  max-width: 72ch;
+  margin: 0;
+}
+.sites h3 {
+  font-size: var(--step-0);
+  margin-top: 6px;
+}
+.site-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.site-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.site-name small {
+  display: block;
+}
+.site-ok {
+  color: var(--applied);
+  font-weight: 500;
+}
+.site-off {
+  color: var(--needs);
+  font-weight: 500;
+}
+.secret-field {
+  display: grid;
+  gap: 6px;
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+.secret-field label span {
+  color: var(--ink);
+  font-weight: 500;
+}
+.secret-field .row {
+  flex-wrap: nowrap;
+}
+.secret-field input {
+  flex: 1;
+  min-width: 0;
+}
+/* Room for the "Saved (…1a2b)" hint next to Remove. */
+.fields .secret-field {
+  grid-column: span 2;
+}
+@media (max-width: 560px) {
+  .fields .secret-field {
+    grid-column: auto;
+  }
+}
+.chip-off span {
+  opacity: 0.55;
+}
+@media (max-width: 760px) {
+  .site-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .site-state {
+    grid-column: 1;
+  }
+  .site-row button {
+    grid-row: 1 / span 2;
+    grid-column: 2;
   }
 }

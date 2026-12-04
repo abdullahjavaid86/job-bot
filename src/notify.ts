@@ -29,3 +29,18 @@ export function macNotify(n: Notice, run: Run = execFile): void {
     if (err) log.warn(`notification failed: ${err.message}`);
   });
 }
+
+/** "A run is waiting for you." With a password set the question stays out: it can name jobs. */
+export function waitingNotice(
+  runId: number,
+  port: number,
+  question: string,
+  hideQuestion: boolean,
+): Notice {
+  const url = `http://127.0.0.1:${port}`;
+  return {
+    title: "JobBot",
+    subtitle: `Run #${runId} is waiting for you`,
+    message: hideQuestion ? `Answer at ${url}` : `Answer at ${url}: ${question}`,
+  };
+}

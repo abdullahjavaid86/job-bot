@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LoginSite } from "../sources/settings.ts";
 
 const max = z.number().int().min(1).max(500).nullable().default(null);
 const sources = z.array(z.string().regex(/^[a-z0-9]+$/)).default([]);
@@ -21,6 +22,8 @@ export const TaskSpec = z.discriminatedUnion("command", [
   z.object({ command: z.literal("apply"), auto: z.boolean().default(false), max }),
   z.object({ command: z.literal("cv"), max, force: z.boolean().default(false) }),
   z.object({ command: z.literal("report") }),
+  /** Opens the bot's browser to sign in to a site once; needs the user, so never scheduled. */
+  z.object({ command: z.literal("login"), site: LoginSite }),
 ]);
 export type TaskSpec = z.infer<typeof TaskSpec>;
 export type TaskCommand = TaskSpec["command"];
@@ -33,6 +36,7 @@ export const TASK_LABELS: Record<TaskCommand, string> = {
   apply: "Apply",
   cv: "Tailor CVs",
   report: "Report",
+  login: "Sign in to a site",
 };
 
 /** Defaults for every launched run; edited on the dashboard's settings page. */
@@ -93,6 +97,9 @@ export function taskArgs(task: TaskSpec, settings: RunSettings): string[] {
       args.push(...num("--max", task.max), ...opt("--force", task.force));
       break;
     case "report":
+      break;
+    case "login":
+      args.push(task.site);
       break;
   }
   return args;

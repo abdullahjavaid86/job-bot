@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkCron } from "../src/runner/scheduler.ts";
 import { RunSettings, TaskSpec, taskArgs } from "../src/runner/tasks.ts";
+import { DatabaseSync } from "node:sqlite";
 import { ControlStore, MAX_LOG_CHARS } from "../src/store/control.ts";
 
 const defaults = RunSettings.parse({});
@@ -91,6 +92,27 @@ describe("ControlStore", () => {
   afterEach(() => {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("stores the password hash and lock policy apart from run settings", () => {
+    expect(store.getAuth()).toBeNull();
+    const auth = { hash: "scrypt$x", idleMinutes: 5, lockOnBlur: true, blurGraceSeconds: 10 };
+    store.setAuth(auth);
+    expect(store.getAuth()).toEqual(auth);
+    expect(() => store.updateSettings({ auth: { hash: "mine" } })).toThrow();
+    expect(store.getAuth()).toEqual(auth);
+    expect(store.getSettings()).toEqual(defaults);
+    store.setAuth(null);
+    expect(store.getAuth()).toBeNull();
+  });
+
+  it("reads a damaged auth value as no password", () => {
+    const db = new DatabaseSync(path.join(dir, "jobbot.sqlite"));
+    db.prepare("INSERT INTO settings (key, value) VALUES ('auth', ?)").run("{not json");
+    expect(store.getAuth()).toBeNull();
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'auth'").run('{"idleMinutes":5}');
+    expect(store.getAuth()).toBeNull();
+    db.close();
   });
 
   it("returns defaults, merges partial updates, and rejects bad values or keys", () => {

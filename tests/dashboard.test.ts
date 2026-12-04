@@ -86,6 +86,7 @@ beforeAll(async () => {
   const cv = tailoredCvPaths(dir, "a", "Ada Khan");
   fs.mkdirSync(cv.dir, { recursive: true });
   fs.writeFileSync(cv.pdf, "%PDF-1.4");
+  fs.writeFileSync(path.join(dir, "cv.pdf"), "%PDF-1.4 the user's CV");
   store.recordApplication({
     jobId: "a",
     status: "login_required",
@@ -101,6 +102,7 @@ beforeAll(async () => {
     runs,
     scheduler,
     dataDir: dir,
+    cvDir: dir,
     minScore: () => 70,
     profile: () => profile,
     coverLetter: async (j: Job, regenerate: boolean) => {
@@ -465,5 +467,130 @@ describe("runs started from a terminal", () => {
       release();
     }
     expect((await getJson<{ lockedBy: unknown }>("/api/summary")).lockedBy).toBeNull();
+  });
+});
+
+const userCv = () => path.join(dir, "cv.pdf");
+const upload = (bytes: Buffer | string, type = "application/pdf") =>
+  fetch(`${base()}/api/cv`, {
+    method: "PUT",
+    headers: { "content-type": type },
+    body: typeof bytes === "string" ? bytes : new Uint8Array(bytes),
+  });
+
+describe("CV upload", () => {
+  it("reports the CV in its own route and in the summary", async () => {
+    const cv = await getJson("/api/cv");
+    expect(cv).toMatchObject({ present: true, name: "cv.pdf" });
+    expect((await getJson<{ cv: unknown }>("/api/summary")).cv).toEqual(cv);
+  });
+
+  it("replaces cv.pdf with an uploaded PDF", async () => {
+    const before = fs.readFileSync(userCv());
+    try {
+      const res = await upload(Buffer.from("%PDF-1.7 new CV"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ present: true, name: "cv.pdf", size: 15 });
+      expect(fs.readFileSync(userCv(), "utf8")).toBe("%PDF-1.7 new CV");
+    } finally {
+      fs.writeFileSync(userCv(), before);
+    }
+  });
+
+  it("refuses other files and keeps the old CV", async () => {
+    const before = fs.readFileSync(userCv(), "utf8");
+    const notPdf = await upload("PK zip file");
+    expect(notPdf.status).toBe(400);
+    expect(((await notPdf.json()) as { error: string }).error).toMatch(/not a PDF/);
+    expect((await upload("%PDF-1.7", "text/plain")).status).toBe(415);
+    expect((await upload("%PDF-1.7", "application/pdf; charset=x")).status).toBe(200);
+    fs.writeFileSync(userCv(), before);
+    const big = await upload(Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(10 * 1024 * 1024)]));
+    expect(big.status).toBe(413);
+    expect(fs.readFileSync(userCv(), "utf8")).toBe(before);
+  });
+
+  it("only takes PDF bodies on the CV route", async () => {
+    const res = await fetch(`${base()}/api/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/pdf" },
+      body: "%PDF-",
+    });
+    expect(res.status).toBe(415);
+  });
+
+  it("refuses runs, letters, and tailored CVs without a CV", async () => {
+    const aside = `${userCv()}.aside`;
+    fs.renameSync(userCv(), aside);
+    try {
+      expect(await getJson("/api/cv")).toEqual({
+        present: false,
+        name: null,
+        size: null,
+        updatedAt: null,
+      });
+      for (const [p, body] of [
+        ["/api/runs", { task: { command: "report" } }],
+        ["/api/jobs/a/cover-letter", {}],
+        ["/api/jobs/a/cv", {}],
+      ] as const) {
+        const res = await send("POST", p, body);
+        expect(res.status, p).toBe(409);
+        expect(await res.json()).toMatchObject({ code: "no_cv", error: "Upload your CV first." });
+      }
+      // Signing in to a job site does not read the CV.
+      const login = await send("POST", "/api/runs", { task: { command: "login", site: "yc" } });
+      expect(login.status).toBe(202);
+      await runs.wait(((await login.json()) as { run: { id: number } }).run.id);
+    } finally {
+      fs.renameSync(aside, userCv());
+    }
+  });
+});
+
+describe("job site settings", () => {
+  it("returns keys masked and merges changes", async () => {
+    const first = await send("PUT", "/api/sources/settings", {
+      adzuna: { appId: "app-1", appKey: "abcdefgh-1234", country: "de" },
+      greenhouse: ["gitlab"],
+    });
+    expect(first.status).toBe(200);
+    const saved = await getJson<Record<string, unknown>>("/api/sources/settings");
+    expect(saved).toMatchObject({
+      adzuna: { appId: "app-1", appKey: { set: true, last4: "1234" }, country: "de" },
+      greenhouse: ["gitlab"],
+    });
+    expect(JSON.stringify(saved)).not.toContain("abcdefgh");
+    await send("PUT", "/api/sources/settings", { greenhouse: [] });
+    expect(control.getSourceSettings().adzuna.appKey).toBe("abcdefgh-1234");
+    const meta = await getJson<{ sources: Array<{ name: string; setup: string }> }>("/api/meta");
+    expect(meta.sources.find((s) => s.name === "adzuna")?.setup).toBe("ready");
+    expect(meta.sources.find((s) => s.name === "greenhouse")?.setup).toBe("needs_companies");
+  });
+  it("rejects bad slugs and unknown fields", async () => {
+    expect((await send("PUT", "/api/sources/settings", { lever: ["Not A Slug"] })).status).toBe(
+      400,
+    );
+    expect((await send("PUT", "/api/sources/settings", { monster: {} })).status).toBe(400);
+  });
+});
+
+describe("sign-in runs", () => {
+  it("are not offered in the run and schedule pickers", async () => {
+    const meta = await getJson<{ commands: Array<{ command: string }> }>("/api/meta");
+    expect(meta.commands.map((c) => c.command)).not.toContain("login");
+  });
+  it("report each site's last sign-in check", async () => {
+    control.setLogin("wellfound", { signedIn: true, checkedAt: "2026-12-01T00:00:00.000Z" });
+    expect(await getJson("/api/sources/logins")).toMatchObject({
+      sites: expect.arrayContaining([
+        {
+          site: "wellfound",
+          label: "Wellfound",
+          status: { signedIn: true, checkedAt: "2026-12-01T00:00:00.000Z" },
+        },
+        { site: "yc", label: "Y Combinator", status: null },
+      ]),
+    });
   });
 });

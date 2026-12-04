@@ -4,9 +4,12 @@ import path from "node:path";
 import os from "node:os";
 import process from "node:process";
 import { Command } from "commander";
-import { closeBrowser } from "./browser.ts";
+import { closeBrowser, newPage } from "./browser.ts";
 import { DEFAULT_MODEL, loadConfig, loadDotenv, parseProvider } from "./config.ts";
 import { log } from "./log.ts";
+import { LOGIN_SITES, signIn } from "./login.ts";
+import { ask, canAsk } from "./prompt.ts";
+import { LoginSite } from "./sources/settings.ts";
 import { startDashboard } from "./dashboard/server.ts";
 import { ensureCoverLetter } from "./apply/coverLetter.ts";
 import { ensureTailoredCv } from "./cv/tailor.ts";
@@ -26,7 +29,7 @@ import { acquireLock } from "./runner/lock.ts";
 import { RunManager } from "./runner/runs.ts";
 import { Scheduler } from "./runner/scheduler.ts";
 import type { RunSettings } from "./runner/tasks.ts";
-import { macNotify } from "./notify.ts";
+import { macNotify, waitingNotice } from "./notify.ts";
 import { LaunchdService, PROCESS_TITLE_ENV, SERVICE_NAME } from "./service.ts";
 import { ControlStore } from "./store/control.ts";
 import { StateStore } from "./store/state.ts";
@@ -39,7 +42,7 @@ const splitList = (v: string) =>
     .filter(Boolean);
 
 /** Commands that use the browser profile, the model, or the database; read-only ones are not listed. */
-const LOCKED_COMMANDS = new Set(["profile", "search", "match", "apply", "run", "cv"]);
+const LOCKED_COMMANDS = new Set(["profile", "search", "match", "apply", "run", "cv", "login"]);
 
 /** --tailor-cv / --no-tailor-cv win; otherwise the dashboard's setting. */
 function tailorCvDefault(dataDir: string, flag: boolean | undefined): boolean {
@@ -245,14 +248,12 @@ async function main(): Promise<void> {
         // With the tab closed (or the dashboard running as a service) nobody sees the question.
         onQuestion: (run, question) => {
           if (process.platform !== "darwin" || !control.getSettings().notify) return;
-          macNotify({
-            title: "JobBot",
-            subtitle: `Run #${run.id} is waiting for you`,
-            message: `Answer at http://127.0.0.1:${port}: ${question}`,
-          });
+          macNotify(waitingNotice(run.id, port, question, control.getAuth() !== null));
         },
       });
-      const scheduler = new Scheduler(control, runs);
+      const scheduler = new Scheduler(control, runs, () =>
+        findCv(process.cwd()) ? null : "no CV uploaded",
+      );
       scheduler.reload();
       // Letters and CVs written from the dashboard use the provider and model from its settings.
       const llmFor = (s: RunSettings) => ({
@@ -270,6 +271,8 @@ async function main(): Promise<void> {
         runs,
         scheduler,
         dataDir: config.dataDir,
+        cvDir: process.cwd(),
+        allowDevtools: process.env.JOBBOT_ALLOW_DEVTOOLS === "true",
         minScore: () => loadCriteria(config.dataDir).minMatchScore,
         profile: () => loadProfile(config.dataDir)?.profile ?? null,
         coverLetter: async (job, regenerate) => {
@@ -322,6 +325,52 @@ async function main(): Promise<void> {
       server.close();
       store.close();
       control.close();
+    });
+
+  program
+    .command("login")
+    .description("Sign in to a job site once in the bot's browser; the session is kept for runs")
+    .argument("<site>", `one of: ${LoginSite.options.join(", ")}`)
+    .action(async (raw: string) => {
+      const site = LoginSite.parse(raw);
+      if (!canAsk())
+        throw new Error("Signing in needs you: run it from a terminal or the dashboard.");
+      const control = new ControlStore(config.dataDir);
+      try {
+        // Always visible: nobody can sign in to a hidden window.
+        const page = await newPage(config.dataDir, false);
+        const status = await signIn(site, {
+          page,
+          ask,
+          save: (s) => control.setLogin(site, s),
+        });
+        const label = LOGIN_SITES[site].label;
+        if (!status) log.info(`login: ${label}: cancelled`);
+        else if (status.signedIn)
+          log.info(`login: signed in to ${label}; runs will use this session`);
+        else
+          log.warn(
+            `login: still signed out of ${label}. Try again, and finish any security check.`,
+          );
+      } finally {
+        control.close();
+        await closeBrowser();
+      }
+    });
+
+  program
+    .command("password")
+    .description("Dashboard password")
+    .command("reset")
+    .description(
+      "Remove the dashboard password (for a forgotten one); the dashboard opens without it",
+    )
+    .action(() => {
+      const control = new ControlStore(config.dataDir);
+      const had = control.getAuth() !== null;
+      control.setAuth(null);
+      control.close();
+      log.info(had ? "dashboard password removed" : "no dashboard password was set");
     });
 
   const service = program

@@ -13,6 +13,7 @@ import { applyToJob } from "./apply/applier.ts";
 import { matchJobs } from "./match/matcher.ts";
 import { extractProfile, findCv, inputsHash, readInstructions } from "./profile/extract.ts";
 import { selectSources } from "./sources/index.ts";
+import { ControlStore } from "./store/control.ts";
 import { StateStore } from "./store/state.ts";
 import { Criteria, DEFAULT_CRITERIA, Profile, type Job } from "./types.ts";
 import type { JobSource, SearchContext } from "./sources/types.ts";
@@ -123,9 +124,12 @@ export async function search(
     0,
     MAX_SEARCH_KEYWORDS,
   );
+  const control = new ControlStore(rt.config.dataDir);
+  const settings = control.getSourceSettings();
+  control.close();
   const sources = selectSources(
     opts.sources,
-    { dataDir: rt.config.dataDir, headless: rt.config.headless },
+    { dataDir: rt.config.dataDir, headless: rt.config.headless, settings },
     opts.includeBrowser,
   );
   log.info(`search: ${sources.map((s) => s.name).join(", ")} for [${keywords.join(", ")}]`);

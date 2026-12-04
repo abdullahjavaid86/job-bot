@@ -136,6 +136,22 @@ describe("Scheduler", () => {
     expect(scheduler.nextRun(s.id)).toBeNull();
   });
 
+  it("records a skip instead of starting when something blocks runs", () => {
+    const scheduler = new Scheduler(control, runs, () => "no CV uploaded");
+    const s = control.createSchedule({
+      name: "Nightly",
+      cron: "0 2 * * *",
+      timezone: "",
+      task: t("report"),
+      enabled: true,
+    });
+    expect(scheduler.fire(s.id)).toMatchObject({ status: "skipped", trigger: "schedule" });
+    expect(runs.activeRun()).toBeNull();
+    expect(control.getRunLog(control.lastRunForSchedule(s.id)!.id)).toContain(
+      "Skipped at the scheduled time: no CV uploaded",
+    );
+  });
+
   it("does not schedule disabled or invalid entries", () => {
     const scheduler = new Scheduler(control, runs);
     const off = control.createSchedule({

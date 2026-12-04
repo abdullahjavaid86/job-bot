@@ -15,6 +15,43 @@ export function findCv(cwd: string): string | null {
   return null;
 }
 
+export const MAX_CV_BYTES = 10 * 1024 * 1024;
+
+export interface CvStatus {
+  present: boolean;
+  name: string | null;
+  size: number | null;
+  updatedAt: string | null;
+}
+
+/** A CV the user sent that cannot be used; the message is shown to them. */
+export class CvError extends Error {}
+
+export function cvStatus(cwd: string): CvStatus {
+  const file = findCv(cwd);
+  if (!file) return { present: false, name: null, size: null, updatedAt: null };
+  const st = fs.statSync(file);
+  return {
+    present: true,
+    name: path.basename(file),
+    size: st.size,
+    updatedAt: st.mtime.toISOString(),
+  };
+}
+
+/** Replace ./cv.pdf (the first name findCv tries). Written to a temp file first, then renamed. */
+export function saveCv(cwd: string, bytes: Buffer): CvStatus {
+  if (bytes.length === 0) throw new CvError("The file is empty.");
+  if (bytes.length > MAX_CV_BYTES) throw new CvError("The CV must be 10 MB or smaller.");
+  if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-")))
+    throw new CvError("That file is not a PDF. Upload your CV as a PDF.");
+  const target = path.join(cwd, CV_CANDIDATES[0]!);
+  const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(temp, bytes);
+  fs.renameSync(temp, target);
+  return cvStatus(cwd);
+}
+
 export function readInstructions(file: string): string {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
 }

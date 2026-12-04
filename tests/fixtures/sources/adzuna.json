@@ -1,0 +1,30 @@
+{
+  "count": 2,
+  "results": [
+    {
+      "id": "5012345678",
+      "title": "Senior <strong>React</strong> Developer (Remote)",
+      "description": "We are hiring a remote React developer to build our customer dashboard. Contract, 6 months…",
+      "redirect_url": "https://www.adzuna.co.uk/jobs/land/ad/5012345678?se=abc",
+      "created": "2026-12-01T09:30:00Z",
+      "company": { "display_name": "Acme Ltd" },
+      "location": { "display_name": "London, UK", "area": ["UK", "London"] },
+      "salary_min": 60000,
+      "salary_max": 75000,
+      "salary_is_predicted": "0",
+      "contract_type": "contract",
+      "contract_time": "full_time",
+      "category": { "label": "IT Jobs" }
+    },
+    {
+      "id": "5012349999",
+      "title": "Node.js Engineer",
+      "description": "Office based role in Manchester.",
+      "redirect_url": "https://www.adzuna.co.uk/jobs/land/ad/5012349999",
+      "created": "2026-11-28T12:00:00Z",
+      "company": { "display_name": "Beta plc" },
+      "location": { "display_name": "Manchester, UK", "area": ["UK", "Manchester"] },
+      "category": { "label": "IT Jobs" }
+    }
+  ]
+}

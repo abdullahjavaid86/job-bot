@@ -1,0 +1,17 @@
+{
+  "totalCount": 1,
+  "jobs": [
+    {
+      "title": "Full Stack Developer",
+      "location": "Remote",
+      "snippet": "&nbsp;...build <b>React</b> and Node.js features for our remote-first team...&nbsp;",
+      "salary": "$40 - $60 per hour",
+      "source": "example-board.com",
+      "type": "Part-time",
+      "link": "https://jooble.org/desc/-8123456789012345678?ckey=fullstack",
+      "company": "Gamma Inc",
+      "updated": "2026-12-02T00:00:00.0000000",
+      "id": -8123456789012345678
+    }
+  ]
+}

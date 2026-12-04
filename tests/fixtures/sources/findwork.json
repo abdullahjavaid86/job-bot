@@ -1,0 +1,22 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 98765,
+      "role": "Backend Engineer (Python)",
+      "company_name": "Delta Labs",
+      "company_num_employees": "11-50",
+      "employment_type": "full time",
+      "location": "Worldwide",
+      "remote": true,
+      "logo": null,
+      "url": "https://findwork.dev/98765/backend-engineer-python-at-delta-labs",
+      "text": "<p>Delta Labs is hiring a backend engineer.</p><ul><li>Python</li><li>Postgres</li></ul>",
+      "date_posted": "2026-11-30T08:00:00Z",
+      "keywords": ["python", "postgres"],
+      "source": "Hackernews"
+    }
+  ]
+}
