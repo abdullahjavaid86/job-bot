@@ -81,6 +81,11 @@ once in the bot's browser; also a dashboard run from Settings → Job sites; nev
   - `electron/updates.ts`: electron-updater against GitHub Releases. It downloads and offers a
     restart on Windows and AppImage; it only notifies on unsigned macOS and on `.deb`. It never
     restarts while `runActive()` (`src/runner/lock.ts`) is true.
+  - Version: `appVersion()` (`src/paths.ts`) reads the nearest `package.json` named jobcrane;
+    `GET /api/meta` reports it and the sidebar shows it at the bottom.
+  - Branding: `scripts/icons.mjs` draws everything from one SVG mark (app icon, tray icons,
+    `src/dashboard/public/logo.svg`, and the macOS installer background `build/background.png`
+    - `@2x`, laid out for `dmg.contents` in `electron-builder.yml`).
   - Fuses: RunAsNode on (runs need it); the inspect flags, `NODE_OPTIONS` and file-protocol
     privileges off; asar-only with integrity validation.
   - Windows is x64 only: `@napi-rs/canvas`, which pdf.js needs, has no win32-arm64 build.

@@ -2114,7 +2114,10 @@ async function route() {
   if (name !== "schedules") editing = null;
   const view = $("#view");
   try {
-    if (!state.meta) state.meta = await api("/api/meta");
+    if (!state.meta) {
+      state.meta = await api("/api/meta");
+      if (state.meta.version) $("#app-version").textContent = `Version ${state.meta.version}`;
+    }
     await VIEWS[name](view);
   } catch (err) {
     if (auth.locked) return;

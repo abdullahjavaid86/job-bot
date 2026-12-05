@@ -27,6 +27,30 @@ export function markSvg({ tile = true, full = false, mono = false } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${view}" role="img" aria-label="Jobcrane"><defs><linearGradient id="jc-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#26406a"/><stop offset="1" stop-color="#0b1424"/></linearGradient><linearGradient id="jc-hook" gradientUnits="userSpaceOnUse" x1="0" y1="440" x2="0" y2="800"><stop offset="0" stop-color="#7fa6ff"/><stop offset="1" stop-color="#4fd1a5"/></linearGradient><radialGradient id="jc-glow" cx="0.72" cy="0.18" r="0.75"><stop offset="0" stop-color="#7fa6ff" stop-opacity="0.25"/><stop offset="1" stop-color="#7fa6ff" stop-opacity="0"/></radialGradient></defs>${ground}${truss}<rect x="604" y="222" width="92" height="88" rx="20" fill="${steel}"/><path d="M650 310 V370" stroke="${steel}" stroke-width="20" stroke-linecap="round"/><path d="M604 432 H696 V612 A186 186 0 0 1 324 612 V566 L416 522 V612 A94 94 0 0 0 604 612 Z" fill="${hook}"/><circle cx="650" cy="398" r="28" fill="none" stroke="${steel}" stroke-width="18"/></svg>`;
 }
 
+/**
+ * The disk image window (macOS installer): 660 × 420 points. The app icon sits at (170, 200) and the
+ * Applications folder at (490, 200), matching `dmg.contents` in electron-builder.yml.
+ */
+export function dmgBackgroundHtml() {
+  // Finder draws the icon labels in black, so the icons sit on the light palette; the brand and the
+  // instruction sit in a navy band at the top, which stays visible even when Finder's toolbar and
+  // status bar take up part of the window.
+  return `<!doctype html><html><body style="margin:0"><div style="position:relative;width:660px;height:420px;overflow:hidden;background:linear-gradient(180deg,#f2f5fa 0%,#e4eaf4 100%);font-family:'Avenir Next','Helvetica Neue',sans-serif">
+  <div style="position:absolute;left:0;right:0;top:0;height:96px;display:flex;align-items:center;justify-content:space-between;padding:0 30px;background:radial-gradient(90% 160% at 85% 0%, rgba(127,166,255,0.28), rgba(127,166,255,0) 60%),linear-gradient(160deg,#24395f 0%,#101c31 100%);color:#e6edf7">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div style="width:36px;height:36px">${markSvg().replace("<svg ", '<svg width="100%" height="100%" ')}</div>
+      <div style="font:600 24px/1 'Avenir Next Condensed','Avenir Next',sans-serif;letter-spacing:-0.01em">Jobcrane</div>
+    </div>
+    <div style="font:500 14px/1.3 'Avenir Next',sans-serif;color:#b9c7dd;text-align:right">Drag Jobcrane to<br>Applications to install it</div>
+  </div>
+  <svg style="position:absolute;left:0;top:0" width="660" height="420" viewBox="0 0 660 420">
+    <defs><linearGradient id="arrow" gradientUnits="userSpaceOnUse" x1="262" y1="0" x2="400" y2="0"><stop offset="0" stop-color="#2f5496"/><stop offset="1" stop-color="#12936b"/></linearGradient></defs>
+    <path d="M262 200 H 386" fill="none" stroke="url(#arrow)" stroke-width="5" stroke-linecap="round" stroke-dasharray="1 12"/>
+    <path d="M380 186 L 400 200 L 380 214" fill="none" stroke="#12936b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</div></body></html>`;
+}
+
 if (process.argv[1] === import.meta.filename) {
   const write = (rel, text) => {
     fs.writeFileSync(path.join(root, rel), text + "\n");
@@ -49,5 +73,18 @@ if (process.argv[1] === import.meta.filename) {
   await draw("build/tray.png", 32, markSvg());
   await draw("build/trayTemplate.png", 16, markSvg({ tile: false, mono: true }));
   await draw("build/trayTemplate@2x.png", 32, markSvg({ tile: false, mono: true }));
+  for (const [rel, scale] of [
+    ["build/background.png", 1],
+    ["build/background@2x.png", 2],
+  ]) {
+    const hi = await browser.newPage({
+      deviceScaleFactor: scale,
+      viewport: { width: 660, height: 420 },
+    });
+    await hi.setContent(dmgBackgroundHtml());
+    await hi.screenshot({ path: path.join(root, rel) });
+    await hi.close();
+    console.log(`wrote ${rel}`);
+  }
   await browser.close();
 }

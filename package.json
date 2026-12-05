@@ -23,6 +23,7 @@
     "build": "tsc -p tsconfig.build.json && node scripts/copy-public.mjs",
     "app:dev": "pnpm build && electron .",
     "dist": "pnpm build && electron-builder",
+    "clean:releases": "node scripts/clean-releases.mjs",
     "dist:mac": "pnpm build && electron-builder --mac",
     "dist:win": "pnpm build && electron-builder --win",
     "dist:linux": "pnpm build && electron-builder --linux"

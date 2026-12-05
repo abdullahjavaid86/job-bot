@@ -37,6 +37,17 @@ mac:
   # Unsigned unless CSC_LINK is set; notarised when APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, and
   # APPLE_TEAM_ID are set.
   notarize: false
+# The installer window: build/background.png (and @2x), drawn by scripts/icons.mjs. The positions
+# match the arrow in that picture.
+dmg:
+  iconSize: 104
+  contents:
+    - x: 170
+      y: 200
+    - x: 490
+      y: 200
+      type: link
+      path: /Applications
 win:
   # x64 only: the PDF reader's native canvas library has no Windows arm64 build. Arm PCs run x64
   # apps through Windows' emulation.

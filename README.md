@@ -371,6 +371,11 @@ Signing is optional. With the repository secrets `CSC_LINK` and `CSC_KEY_PASSWOR
 Apple Developer ID certificate) or `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` (Windows), the
 workflow signs the installers; signed macOS builds can then update themselves in place.
 
+Local builds land in `release/`. `pnpm clean:releases` moves the builds of older versions to the
+Trash and keeps the current one (`pnpm clean:releases --dry-run` lists them first). The macOS
+installer window uses `build/background.png`; `node scripts/icons.mjs` redraws it with the logo
+and icons.
+
 Tests cover salary parsing, prefilter rules, every portal's response mapping (recorded
 fixtures), the LinkedIn HTML parsers, the state store, the matcher with a fake Claude client,
 and the form filler against a real page in headless Chromium. Anything that talks to the live

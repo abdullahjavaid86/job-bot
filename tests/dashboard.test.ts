@@ -658,6 +658,9 @@ describe("sign-in runs", () => {
   it("are not offered in the run and schedule pickers", async () => {
     const meta = await getJson<{ commands: Array<{ command: string }> }>("/api/meta");
     expect(meta.commands.map((c) => c.command)).not.toContain("login");
+    expect(await getJson("/api/meta")).toMatchObject({
+      version: expect.stringMatching(/^\d+\.\d+\.\d+/),
+    });
   });
   it("report each site's last sign-in check", async () => {
     control.setLogin("wellfound", { signedIn: true, checkedAt: "2026-12-01T00:00:00.000Z" });

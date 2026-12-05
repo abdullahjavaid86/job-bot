@@ -28,6 +28,8 @@ Small fixes (one file, obvious change) skip the spec and plan but still need tes
 - `JOBCRANE_E2E_ELECTRON=1 pnpm vitest run tests/electron.e2e.test.ts`: desktop app tests (after
   `pnpm build`; they open real windows). `pnpm dist:mac` (or `dist:win`, `dist:linux`) builds
   installers into `release/`; `node scripts/smoke-app.mjs <app executable>` checks a packaged app.
+  `pnpm clean:releases` moves builds of older versions out of `release/` (`--dry-run` lists them).
+  `node scripts/icons.mjs` redraws the logo, app and tray icons, and the installer background.
 
 ## Rules
 

@@ -14,6 +14,7 @@ import {
   verifyPassword,
   StoredAuth,
 } from "./auth.ts";
+import { appVersion } from "../paths.ts";
 import { readLock } from "../runner/lock.ts";
 import { RunBusyError, type RunEvent, type RunManager } from "../runner/runs.ts";
 import { checkCron, type Scheduler } from "../runner/scheduler.ts";
@@ -58,6 +59,7 @@ export interface DashboardHandle {
 }
 
 const PUBLIC = path.join(import.meta.dirname, "public");
+const APP_VERSION = appVersion();
 const STATIC: Record<string, { file: string; type: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
@@ -635,6 +637,7 @@ function routes(opts: DashboardOptions, sec: Security): Route[] {
           .map(([command, label]) => ({ command, label })),
         sources: sourceCatalog(control.getSourceSettings()),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        version: APP_VERSION,
       }),
     ],
     ["GET", /^\/api\/settings$/, () => control.getSettings()],

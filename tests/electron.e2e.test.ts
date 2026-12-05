@@ -340,4 +340,15 @@ run("desktop app", () => {
       expect(regions.topStrip).toBe("drag");
     }
   });
+
+  it("shows the app's version at the bottom of the sidebar", async () => {
+    const { win } = await launch(newHome());
+    // Launched by file path, Electron's own getVersion() is Electron's; the app reads package.json.
+    const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
+      version: string;
+    };
+    await expect
+      .poll(() => win.locator("#app-version").textContent(), { timeout: 10_000 })
+      .toBe(`Version ${version}`);
+  });
 });

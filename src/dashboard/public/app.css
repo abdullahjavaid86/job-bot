@@ -207,6 +207,19 @@ code {
   fill: currentColor;
   flex: none;
 }
+/* The version sits at the bottom of the sidebar, under Lock when that is shown. */
+.rail-version {
+  margin-top: auto;
+  padding: 10px 12px 0;
+  font-size: var(--step--1);
+  color: var(--muted);
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.rail-btn:not([hidden]) ~ .rail-version {
+  margin-top: 4px;
+}
 .rail-btn {
   display: flex;
   align-items: center;
@@ -1503,6 +1516,9 @@ dialog.confirm p {
   margin: 0;
 }
 @media (max-width: 760px) {
+  .rail-version {
+    display: none;
+  }
   .rail-btn {
     flex-direction: column;
     gap: 3px;

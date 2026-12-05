@@ -1,7 +1,9 @@
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
-import { appHome } from "../src/paths.ts";
+import { appHome, appVersion } from "../src/paths.ts";
 
 describe("appHome", () => {
   it("is the current folder by default", () => {
@@ -29,5 +31,20 @@ describe("loadConfig under JOBCRANE_HOME", () => {
       else process.env.JOBCRANE_HOME = saved.home;
       if (saved.data !== undefined) process.env.JOBCRANE_DATA_DIR = saved.data;
     }
+  });
+});
+
+describe("appVersion", () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8"),
+  );
+  it("is the version in Jobcrane's package.json, found from any folder below it", () => {
+    expect(appVersion()).toBe(pkg.version);
+    expect(appVersion(path.join(import.meta.dirname, "..", "dist", "src", "dashboard"))).toBe(
+      pkg.version,
+    );
+  });
+  it("is null outside the app", () => {
+    expect(appVersion(os.tmpdir())).toBeNull();
   });
 });
