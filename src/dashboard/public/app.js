@@ -1544,7 +1544,8 @@ async function viewSettings(view) {
       <div class="row"><button class="primary" type="submit">Save search settings</button></div>
     </form>
   </div>
-${appearancePanel(authState.appearance)}`;
+${appearancePanel(authState.appearance)}
+${aboutPanel(state.meta?.version)}`;
 }
 
 const USERNAME_FIELD = `<input type="text" name="username" autocomplete="username" value="jobcrane" hidden>`;
@@ -1616,6 +1617,17 @@ function appearancePanel(chosen) {
     <h2>Appearance</h2>
     <small class="muted">System follows your computer's light or dark setting.</small>
     <fieldset><legend class="visually-hidden">Colours</legend><div class="switch3">${APPEARANCES.map(([value, label]) => `<label><input type="radio" name="appearance" value="${value}" data-appearance ${value === chosen ? "checked" : ""}>${icon(value)}<span>${label}</span></label>`).join("")}</div></fieldset>
+  </section>`;
+}
+
+const WEBSITE_URL = "https://jobcrane.cranedev.io";
+const COMPANY_URL = "https://cranedev.io";
+
+function aboutPanel(version) {
+  return `<section class="panel about-panel" id="about">
+    <h2>About</h2>
+    <p class="muted">Jobcrane${version ? ` ${esc(version)}` : ""}, an open source project by <a href="${COMPANY_URL}" target="_blank" rel="noopener">Cranedev.io</a>.</p>
+    <a class="btn" href="${WEBSITE_URL}" target="_blank" rel="noopener">Visit jobcrane.cranedev.io</a>
   </section>`;
 }
 
@@ -2116,7 +2128,7 @@ async function route() {
   try {
     if (!state.meta) {
       state.meta = await api("/api/meta");
-      if (state.meta.version) $("#app-version").textContent = `Version ${state.meta.version}`;
+      if (state.meta.version) $("#app-version").textContent = `v${state.meta.version}`;
     }
     await VIEWS[name](view);
   } catch (err) {

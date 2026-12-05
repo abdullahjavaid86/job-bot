@@ -1,5 +1,7 @@
 # Jobcrane
 
+Website: https://jobcrane.cranedev.io · Made by [Cranedev.io](https://cranedev.io)
+
 A local command-line agent that reads your CV, searches remote/hybrid jobs across job portals,
 scores every posting against your CV with Claude, and applies to the ones that pass your rules.
 
@@ -42,7 +44,7 @@ needs no Node, pnpm, or terminal; the app window is the dashboard described belo
 | Windows              | `Jobcrane-Setup-<version>.exe` (x64; Windows on Arm runs it too) | SmartScreen warns about an unknown publisher: choose **More info → Run anyway**.                                                                                   |
 | Linux                | `Jobcrane-<version>.AppImage` or `jobcrane_<version>_amd64.deb`  | AppImage: make it executable and run it. `.deb`: `sudo apt install ./jobcrane_<version>_amd64.deb`.                                                                |
 
-Releases: https://github.com/abdullahjavaid86/job-bot/releases
+Releases: https://github.com/abdullahjavaid86/job-crane/releases
 
 - **Your data** lives in the app's own folder (macOS `~/Library/Application Support/Jobcrane`,
   Windows `%APPDATA%\Jobcrane`, Linux `~/.config/Jobcrane`): `data/`, `cv.pdf`, `instructions.txt`.

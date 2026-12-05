@@ -32,13 +32,8 @@ import {
   themeSource,
   windowOptions,
 } from "./window.ts";
-import {
-  RELEASES_URL,
-  REPO_URL,
-  UpdateController,
-  updateMode,
-  type UpdateFormat,
-} from "./updates.ts";
+import { UpdateController, updateMode, type UpdateFormat } from "./updates.ts";
+import { COMPANY_URL, RELEASES_URL, REPO_URL, WEBSITE_URL } from "./links.ts";
 
 const ROOT = path.join(import.meta.dirname, "..", "..");
 const CLI = path.join(import.meta.dirname, "..", "src", "cli.js");
@@ -90,8 +85,9 @@ async function start(): Promise<void> {
   app.setAboutPanelOptions({
     applicationName: "Jobcrane",
     applicationVersion: app.getVersion(),
-    copyright: "Copyright © 2026 Abdullah Javaid",
-    website: RELEASES_URL,
+    copyright: "Copyright © 2026 Abdullah Javaid, Cranedev.io",
+    credits: `Made by Cranedev.io (${COMPANY_URL}). Open source under the MIT licence.`,
+    website: WEBSITE_URL,
   });
   // The dashboard needs no camera, microphone, location, or notifications from the page.
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, done) => done(false));
@@ -108,6 +104,8 @@ async function start(): Promise<void> {
         newRun: () => navigate("#/runs"),
         openReleases: () => openOutside(RELEASES_URL),
         reportProblem: () => openOutside(`${REPO_URL}/issues/new`),
+        openWebsite: () => openOutside(WEBSITE_URL),
+        openCompany: () => openOutside(COMPANY_URL),
       }),
     ),
   );

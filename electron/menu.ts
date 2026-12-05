@@ -6,6 +6,8 @@ export interface MenuActions {
   newRun(): void;
   openReleases(): void;
   reportProblem(): void;
+  openWebsite(): void;
+  openCompany(): void;
 }
 
 const SECTIONS = [
@@ -94,6 +96,9 @@ export function appMenuTemplate(
       role: "help",
       label: "Help",
       submenu: [
+        { label: "Jobcrane website", click: a.openWebsite },
+        { label: "Made by Cranedev.io", click: a.openCompany },
+        { type: "separator" },
         { label: "Jobcrane releases", click: a.openReleases },
         { label: "Report a problem", click: a.reportProblem },
       ],

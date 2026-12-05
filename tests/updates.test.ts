@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   isNewer,
-  RELEASES_URL,
   UpdateController,
   updateMode,
   type UpdateNotice,
   type Updater,
 } from "../electron/updates.ts";
+import { RELEASES_URL } from "../electron/links.ts";
 
 describe("updateMode", () => {
   it("installs where the platform allows it, otherwise only tells the user", () => {

@@ -18,6 +18,9 @@ do not need to scan the code to orient yourself. Then read only the files your t
 
 Small fixes (one file, obvious change) skip the spec and plan but still need tests.
 
+Every pull request that changes what users get raises the version in `package.json` once,
+following `docs/versioning.md` (MAJOR breaks, MINOR adds, PATCH fixes).
+
 ## Commands
 
 - `pnpm check`: typecheck, lint (oxlint), format check (oxfmt), tests (vitest). Must pass with zero warnings.

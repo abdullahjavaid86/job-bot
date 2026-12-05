@@ -207,18 +207,42 @@ code {
   fill: currentColor;
   flex: none;
 }
-/* The version sits at the bottom of the sidebar, under Lock when that is shown. */
-.rail-version {
+/* Bottom of the sidebar, one line: the version (links to the website) and the lock button. */
+.rail-foot {
   margin-top: auto;
-  padding: 10px 12px 0;
-  font-size: var(--step--1);
-  color: var(--muted);
-  opacity: 0.8;
-  font-variant-numeric: tabular-nums;
-  user-select: text;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 2px 0 12px;
 }
-.rail-btn:not([hidden]) ~ .rail-version {
-  margin-top: 4px;
+/* ".rail .rail-version" outranks the sidebar's navigation-link rules (.rail a). */
+.rail .rail-version {
+  display: inline;
+  padding: 4px 0;
+  border-radius: 0;
+  font-size: var(--step--1);
+  font-weight: 400;
+  color: var(--muted);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.rail .rail-version:hover {
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+}
+.rail-foot .rail-btn {
+  margin-top: 0;
+  padding: 8px;
+}
+.rail-foot .rail-btn-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .rail-btn {
   display: flex;
@@ -1516,8 +1540,22 @@ dialog.confirm p {
   margin: 0;
 }
 @media (max-width: 760px) {
-  .rail-version {
+  /* The bottom bar: Lock is one of its tabs again, with its label; the version is left out. */
+  .rail-foot {
+    display: contents;
+  }
+  .rail .rail-version {
     display: none;
+  }
+  .rail-foot .rail-btn {
+    padding: 7px 4px;
+  }
+  .rail-foot .rail-btn-label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
   }
   .rail-btn {
     flex-direction: column;
@@ -1616,6 +1654,19 @@ dialog.confirm p {
   }
 }
 /* One line: the title, what System means, and the switch; it wraps on narrow screens. */
+.about-panel {
+  margin-top: var(--gap);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.about-panel > h2 {
+  margin: 0;
+}
+.about-panel > .btn {
+  margin-left: auto;
+}
 .appearance-panel {
   margin-top: var(--gap);
   display: flex;

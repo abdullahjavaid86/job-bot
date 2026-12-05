@@ -75,5 +75,5 @@ deb:
 publish:
   provider: github
   owner: abdullahjavaid86
-  repo: job-bot
+  repo: job-crane
   releaseType: draft

@@ -18,6 +18,8 @@ function actions() {
     newRun: () => calls.push("new run"),
     openReleases: () => calls.push("releases"),
     reportProblem: () => calls.push("report"),
+    openWebsite: () => calls.push("website"),
+    openCompany: () => calls.push("company"),
   };
   return { a, calls };
 }
@@ -64,6 +66,20 @@ describe("appMenuTemplate", () => {
     expect(labels(view)).toEqual(
       expect.arrayContaining(["reload", "resetZoom", "zoomIn", "zoomOut", "togglefullscreen"]),
     );
+  });
+
+  it("Help links to the website and Cranedev.io first, then releases and problem reports", () => {
+    const { a, calls } = actions();
+    const help = find(appMenuTemplate("darwin", a) as Item[], "Help").submenu!;
+    expect(labels(help.filter((i) => i.type !== "separator"))).toEqual([
+      "Jobcrane website",
+      "Made by Cranedev.io",
+      "Jobcrane releases",
+      "Report a problem",
+    ]);
+    find(help, "Jobcrane website").click!();
+    find(help, "Made by Cranedev.io").click!();
+    expect(calls).toEqual(["website", "company"]);
   });
 
   it("File has New run (⌘N); Help opens releases and the problem report", () => {

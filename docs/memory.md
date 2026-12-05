@@ -81,8 +81,12 @@ once in the bot's browser; also a dashboard run from Settings → Job sites; nev
   - `electron/updates.ts`: electron-updater against GitHub Releases. It downloads and offers a
     restart on Windows and AppImage; it only notifies on unsigned macOS and on `.deb`. It never
     restarts while `runActive()` (`src/runner/lock.ts`) is true.
+  - Links (`electron/links.ts`): website https://jobcrane.cranedev.io, company Cranedev.io
+    (https://cranedev.io), repository `abdullahjavaid86/job-crane`. Help menu, About box, the
+    sidebar's version link, and Settings → General → About use them.
   - Version: `appVersion()` (`src/paths.ts`) reads the nearest `package.json` named jobcrane;
-    `GET /api/meta` reports it and the sidebar shows it at the bottom.
+    `GET /api/meta` reports it; the sidebar's last line shows `v<version>` (a link to the website)
+    beside the lock button.
   - Branding: `scripts/icons.mjs` draws everything from one SVG mark (app icon, tray icons,
     `src/dashboard/public/logo.svg`, and the macOS installer background `build/background.png`
     - `@2x`, laid out for `dmg.contents` in `electron-builder.yml`).

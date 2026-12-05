@@ -48,15 +48,31 @@
           </svg>
           <span>Settings</span>
         </a>
-        <button type="button" class="rail-btn" id="lock-now" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0zm3 4a1.5 1.5 0 0 0-1 2.6V18h2v-1.4a1.5 1.5 0 0 0-1-2.6z"
-            />
-          </svg>
-          <span>Lock</span>
-        </button>
-        <span class="rail-version" id="app-version"></span>
+        <div class="rail-foot">
+          <a
+            class="rail-version"
+            id="app-version"
+            href="https://jobcrane.cranedev.io"
+            target="_blank"
+            rel="noopener"
+            title="Jobcrane website"
+          ></a>
+          <button
+            type="button"
+            class="rail-btn"
+            id="lock-now"
+            title="Lock"
+            aria-label="Lock"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0zm3 4a1.5 1.5 0 0 0-1 2.6V18h2v-1.4a1.5 1.5 0 0 0-1-2.6z"
+              />
+            </svg>
+            <span class="rail-btn-label">Lock</span>
+          </button>
+        </div>
       </nav>
 
       <main id="main" tabindex="-1">

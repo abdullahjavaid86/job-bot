@@ -1,6 +1,4 @@
-export const REPO_URL = "https://github.com/abdullahjavaid86/job-bot";
-/** Where releases are published; the update files (latest*.yml) live with each release. */
-export const RELEASES_URL = `${REPO_URL}/releases`;
+import { RELEASES_URL } from "./links.ts";
 
 const EVERY_MS = 6 * 60 * 60 * 1000;
 const RUN_CHECK_MS = 30_000;
