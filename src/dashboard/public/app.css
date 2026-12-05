@@ -1599,8 +1599,22 @@ dialog.confirm p {
     transition: none;
   }
 }
+/* One line: the title, what System means, and the switch; it wraps on narrow screens. */
 .appearance-panel {
   margin-top: var(--gap);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.appearance-panel > h2 {
+  margin: 0;
+}
+.appearance-panel > fieldset {
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  min-width: 0;
 }
 .cv-panel {
   margin-bottom: var(--gap);

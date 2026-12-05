@@ -1612,10 +1612,10 @@ const APPEARANCES = [
 ];
 
 function appearancePanel(chosen) {
-  return `<section class="panel stack appearance-panel" id="appearance">
+  return `<section class="panel appearance-panel" id="appearance">
     <h2>Appearance</h2>
-    <fieldset><legend class="visually-hidden">Colours</legend><div class="switch3">${APPEARANCES.map(([value, label]) => `<label><input type="radio" name="appearance" value="${value}" data-appearance ${value === chosen ? "checked" : ""}>${icon(value)}<span>${label}</span></label>`).join("")}</div></fieldset>
     <small class="muted">System follows your computer's light or dark setting.</small>
+    <fieldset><legend class="visually-hidden">Colours</legend><div class="switch3">${APPEARANCES.map(([value, label]) => `<label><input type="radio" name="appearance" value="${value}" data-appearance ${value === chosen ? "checked" : ""}>${icon(value)}<span>${label}</span></label>`).join("")}</div></fieldset>
   </section>`;
 }
 
